@@ -54,6 +54,9 @@ _BRAKING_MARGIN_MPS = 0.30
 
 class _QualifyingPreset:
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
         self.previous_key: tuple[str, int] | None = None
         self.previous_boost = 0.0
         self.previous_steering = 0.0
@@ -282,6 +285,10 @@ class Driver:
         self._default_controller = controller
         self.controller = Controller(controller)
         self._qualifying_preset = _QualifyingPreset()
+
+    def reset(self) -> None:
+        self.controller.reset()
+        self._qualifying_preset.reset()
 
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:

@@ -12,12 +12,18 @@ from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as 
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
 from .tyre_strategy import choose_starting_tyre as default_starting_tyre, recommend_pit_action
-from .vision_resnet_policy import CHECKPOINT as VISION_RESNET_CHECKPOINT, Driver as VisionResNetDriver
+from .vision_resnet_policy import (
+    CHECKPOINT as VISION_RESNET_CHECKPOINT,
+    TUNED_CONTROLLER,
+    ControllerConfig,
+    Driver as VisionResNetDriver,
+)
 
 
 class Driver:
-    def __init__(self) -> None:
+    def __init__(self, vision_controller: ControllerConfig = TUNED_CONTROLLER) -> None:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)
+        self._vision_controller = vision_controller
         self.policy = None
 
     def choose_starting_tyre(self, race_info: dict) -> str:
@@ -31,7 +37,7 @@ class Driver:
             raise ValueError("Supply a directory containing a starter checkpoint")
         vision_resnet_weights = weights_dir / VISION_RESNET_CHECKPOINT
         if vision_resnet_weights.is_file():
-            self.policy = VisionResNetDriver()
+            self.policy = VisionResNetDriver(self._vision_controller)
             self.policy.load(weights_dir)
             self._recent_track_speeds.clear()
             return

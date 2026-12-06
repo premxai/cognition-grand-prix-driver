@@ -102,4 +102,7 @@ class Driver:
         features = camera_features(observation.frame, observation.speed_mps)
         if features is None:
             return Action(0.0, 0.0)
-        return Action(*self.policy.predict(*features))
+        steering, speed = self.policy.predict(*features)
+        straightness = max(0.0, 1.0 - abs(steering) / 0.15)
+        acceleration_margin = max(0.0, min(1.0, speed - 3.5))
+        return Action(steering, speed + 1.5 * straightness * acceleration_margin)

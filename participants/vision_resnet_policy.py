@@ -1,6 +1,7 @@
 """Offline NumPy inference for a truncated ImageNet ResNet-18 (layer3) driving policy."""
 
 import ctypes
+from dataclasses import dataclass
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
 from simulation.grand_prix.policy import Action, Observation
+
+from .cv_planner import _centerline
 
 HEIGHT, WIDTH = 64, 96
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -29,6 +32,88 @@ BLOCKS = (
     ("layer3.0", 128, 256, 2),
     ("layer3.1", 256, 256, 1),
 )
+
+
+@dataclass(frozen=True)
+class ControllerConfig:
+    low_speed_gain: float = 1.0
+    high_speed_gain: float = 1.0
+    steering_smoothing: float = 0.0
+    speed_scale: float = 1.0
+    rise_smoothing: float = 0.0
+    strike_derate: float = 0.0
+    preview_weight: float = 0.0
+    brake_mps2: float = 4.5
+    lateral_mps2: float = 6.0
+    side_ray_weight: float = 0.6
+
+
+TUNED_CONTROLLER = ControllerConfig(
+    low_speed_gain=0.9303919502949922,
+    high_speed_gain=1.1007927347980109,
+    steering_smoothing=0.0036535487607947574,
+    speed_scale=1.1384298436463836,
+    rise_smoothing=0.10238307352591623,
+    strike_derate=0.013151843756201206,
+    preview_weight=0.006905692875505305,
+    brake_mps2=3.0,
+    lateral_mps2=7.995461884930644,
+    side_ray_weight=0.5034042737013406,
+)
+
+
+_RAY_SLOPES = np.array([0.0, -0.12, 0.12])
+
+
+def _preview_speed(frame, current_speed, speed_cap, cfg):
+    forward, lateral = _centerline(frame)
+    if len(forward) < 5:
+        return None
+    clear = np.abs(lateral[:, None] - forward[:, None] * _RAY_SLOPES) < 0.75
+    distances = np.where(clear, forward[-1], forward[:, None]).min(axis=0)
+    distance = distances[0] + cfg.side_ray_weight * (max(distances) - distances[0])
+    reaction = 0.5 + 0.2 * current_speed
+    available = max(0.0, distance - reaction)
+    limit = min(speed_cap, (3.8**2 + 2 * cfg.brake_mps2 * available)**0.5)
+
+    x, y = forward[::4], lateral[::4]
+    if len(x) >= 3:
+        dx, dy = np.diff(x), np.diff(y)
+        segment_lengths = np.hypot(dx, dy)
+        curvature = np.abs(np.diff(np.arctan2(dy, dx))) / ((segment_lengths[:-1] + segment_lengths[1:]) / 2)
+        bend_speed_sq = cfg.lateral_mps2 / np.maximum(curvature, 1e-4)
+        bend_limit = np.sqrt(bend_speed_sq + 2 * cfg.brake_mps2 * np.maximum(0.0, x[1:-1] - reaction))
+        limit = min(limit, float(bend_limit.min()))
+    return limit
+
+
+class Controller:
+    def __init__(self, config: ControllerConfig) -> None:
+        self.config = config
+        self.previous: Action | None = None
+        self.previous_key: tuple[str, int] | None = None
+
+    def action(self, observation: Observation, steering: float, speed: float, speed_cap: float) -> Action:
+        cfg = self.config
+        speed_fraction = min(1.0, max(0.0, observation.speed_mps / SPEED_SCALE))
+        gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
+        steering = max(-STEER_SCALE, min(STEER_SCALE, steering * gain))
+        speed = min(speed_cap, speed * cfg.speed_scale)
+        if cfg.preview_weight:
+            preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
+            if preview is not None:
+                speed += cfg.preview_weight * (preview - speed)
+        if observation.car_state is not None:
+            speed *= 1.0 - cfg.strike_derate * min(2, observation.car_state.track_limit_strikes)
+        speed = min(speed_cap, max(0.5, speed))
+        if self.previous is not None and self.previous_key == (observation.phase, observation.tick - 1):
+            smoothing = cfg.steering_smoothing * speed_fraction
+            steering += smoothing * (self.previous.steering_rad - steering)
+            if speed > self.previous.target_speed_mps:
+                speed += cfg.rise_smoothing * (self.previous.target_speed_mps - speed)
+        action = Action(steering, speed)
+        self.previous, self.previous_key = action, (observation.phase, observation.tick)
+        return action
 
 
 @lru_cache(maxsize=8)
@@ -180,6 +265,9 @@ def _limit_blas_threads() -> None:
 
 
 class Driver:
+    def __init__(self, controller: ControllerConfig = ControllerConfig()) -> None:
+        self.controller_config = controller
+
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
             raise FileNotFoundError(f"Stage {CHECKPOINT} in the weights directory")
@@ -196,6 +284,7 @@ class Driver:
             if not 0 < self.speed_cap <= SPEED_SCALE:
                 raise ValueError(f"{CHECKPOINT}: invalid speed_cap")
         self.weights = weights
+        self.controller = Controller(self.controller_config)
         _limit_blas_threads()
         self.inference = _Inference()
         frame = np.zeros((240, 320, 3), dtype=np.uint8)
@@ -204,7 +293,9 @@ class Driver:
 
     def drive(self, observation: Observation) -> Action:
         steer, speed = self.inference.predict(observation.frame, observation.speed_mps, self.weights)
-        return Action(
+        return self.controller.action(
+            observation,
             float(np.clip(steer, -1.0, 1.0)) * STEER_SCALE,
             float(np.clip(speed * SPEED_SCALE, 0.5, self.speed_cap)),
+            self.speed_cap,
         )

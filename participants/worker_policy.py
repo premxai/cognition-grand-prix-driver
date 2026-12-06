@@ -12,6 +12,7 @@ from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as 
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
 from .tyre_strategy import choose_starting_tyre as default_starting_tyre, recommend_pit_action
+from .vision_resnet_policy import CHECKPOINT as VISION_RESNET_CHECKPOINT, Driver as VisionResNetDriver
 
 
 class Driver:
@@ -29,10 +30,11 @@ class Driver:
         if weights_dir is None:
             raise ValueError("Supply a directory containing a starter checkpoint")
         grand_prix_weights = weights_dir / GRAND_PRIX_CHECKPOINT
+        vision_resnet_weights = weights_dir / VISION_RESNET_CHECKPOINT
         rookie_weights = weights_dir / ROOKIE_CHECKPOINT_NAME
         track_weights = weights_dir / "track.weights.npz"
         toy_weights = weights_dir / "toy.weights.json"
-        checkpoints = (grand_prix_weights, rookie_weights, track_weights, toy_weights)
+        checkpoints = (grand_prix_weights, vision_resnet_weights, rookie_weights, track_weights, toy_weights)
         count = sum(path.is_file() for path in checkpoints)
         if not count:
             names = ", ".join(path.name for path in checkpoints)
@@ -41,6 +43,9 @@ class Driver:
             raise ValueError("Supply only one starter checkpoint")
         if grand_prix_weights.is_file():
             self.policy = GrandPrixDriver()
+            self.policy.load(weights_dir)
+        elif vision_resnet_weights.is_file():
+            self.policy = VisionResNetDriver()
             self.policy.load(weights_dir)
         elif rookie_weights.is_file():
             self.policy = RookieDriver()
@@ -64,7 +69,7 @@ class Driver:
         return action
 
     def _drive(self, observation: Observation) -> Action:
-        if isinstance(self.policy, (GrandPrixDriver, RookieDriver)):
+        if isinstance(self.policy, (GrandPrixDriver, VisionResNetDriver, RookieDriver)):
             return self.policy.drive(observation)
         if isinstance(self.policy, TrackPolicy):
             steer, speed = self.policy.act(observation.frame)

@@ -74,3 +74,18 @@ def test_worker_uses_geometry_steering_offline_and_still_pits_on_lap_two(tmp_pat
         action = candidate.drive(Observation(frame, 4.0, 0, "race", situation=race, car_state=CarState()))
     assert action.steering_rad < 0  # The original ResNet steering output is positive.
     assert action.pit_request
+
+
+def test_legacy_preview_cannot_raise_solo_command_above_geometry_braking_limit():
+    policy = resnet.Driver(resnet.TUNED_CONTROLLER, use_geometry_head=True)
+    policy.speed_cap = resnet.SPEED_SCALE
+    policy.weights = {}
+    policy.inference = resnet._Inference()
+    policy.controller = resnet.Controller(policy.controller_config)
+    policy.geometry_head = lambda features: [0.0, 0.0, *([0.0] * road.CURVATURE_SEGMENTS), 0.0]
+    observation = Observation(np.zeros((240, 320, 3), dtype=np.uint8), 4.0, 0, "practice")
+    with (patch.object(policy.inference, "predict", return_value=(0.0, 1.0)),
+          patch.object(resnet, "_preview_speed", side_effect=[8.0, 2.0]) as legacy_preview):
+        assert policy.drive(observation).target_speed_mps == pytest.approx(3.8)
+        assert policy.drive(observation).target_speed_mps < 3.8
+    assert legacy_preview.call_count == 2

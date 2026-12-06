@@ -97,7 +97,8 @@ class Controller:
         self.previous: Action | None = None
         self.previous_key: tuple[str, int] | None = None
 
-    def action(self, observation: Observation, steering: float, speed: float, speed_cap: float) -> Action:
+    def action(self, observation: Observation, steering: float, speed: float, speed_cap: float,
+               *, braking_limit: float | None = None) -> Action:
         cfg = self.config
         speed_fraction = min(1.0, max(0.0, observation.speed_mps / SPEED_SCALE))
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
@@ -107,6 +108,8 @@ class Controller:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:
                 speed += cfg.preview_weight * (preview - speed)
+        if braking_limit is not None:
+            speed = min(speed, braking_limit)
         if observation.car_state is not None:
             speed *= 1.0 - cfg.strike_derate * min(2, observation.car_state.track_limit_strikes)
         speed = min(speed_cap, max(0.5, speed))
@@ -307,6 +310,7 @@ class Driver:
         steer, speed = self.inference.predict(observation.frame, observation.speed_mps, self.weights)
         steering = float(np.clip(steer, -1.0, 1.0)) * STEER_SCALE
         target_speed = float(np.clip(speed * SPEED_SCALE, 0.5, self.speed_cap))
+        speed_limit = None
         if self.use_geometry_head:
             offset, heading, *curvature, free_distance = self.geometry_head(self.inference.features[:-2])
             steering = pursuit_steering(offset, heading, curvature, observation.speed_mps)
@@ -315,5 +319,5 @@ class Driver:
                                         cfg.brake_mps2, cfg.lateral_mps2)
             target_speed = min(target_speed, speed_limit / cfg.speed_scale)
         return self.controller.action(
-            observation, steering, target_speed, self.speed_cap,
+            observation, steering, target_speed, self.speed_cap, braking_limit=speed_limit,
         )

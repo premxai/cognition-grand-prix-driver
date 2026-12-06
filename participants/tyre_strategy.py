@@ -7,7 +7,7 @@ hardcoded track names.
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Mapping, Sequence
 
 COMPOUNDS = ("soft", "medium", "hard")
 
@@ -64,7 +64,7 @@ def _stint_score(
     return total
 
 
-def choose_starting_tyre(race_info: Mapping[str, object]) -> str:
+def choose_starting_tyre(race_info: Mapping[str, object], *, planned_pit_lap: int | None = None) -> str:
     """Select the starting dry compound ('soft', 'medium', or 'hard') for a race."""
     available = tuple(race_info.get("available_compounds") or COMPOUNDS)
     specs = race_info.get("compounds") or DEFAULT_COMPOUND_SPECS
@@ -74,6 +74,10 @@ def choose_starting_tyre(race_info: Mapping[str, object]) -> str:
     pit_start = max(1, int(race_info.get("pit_window_start_lap", 2)))
     pit_end = min(total_laps - 1, int(race_info.get("pit_window_end_lap", max(2, total_laps - 1))))
     require_two = bool(race_info.get("mandatory_two_compounds", True))
+    if (planned_pit_lap == pit_start == 2 and pit_start <= pit_end
+            and race_info.get("mandatory_pit", True) and "soft" in available
+            and ("medium" in available or "hard" in available)):
+        return "soft"
 
     best_score = float("-inf")
     best_first = "medium"
@@ -103,14 +107,16 @@ def choose_pit_compound(
     total_laps: int = 10,
     track_length_m: float = 400.0,
     two_compound_satisfied: bool = False,
+    available_compounds: Sequence[str] | None = None,
 ) -> str:
     """Pick the best tyre compound to fit at a pit stop for the remaining laps."""
+    available = tuple(available_compounds or COMPOUNDS)
     candidates = [
-        c for c in COMPOUNDS
-        if two_compound_satisfied or c not in compounds_used or len(COMPOUNDS) == 1
+        c for c in available
+        if two_compound_satisfied or c not in compounds_used
     ]
     if not candidates:
-        candidates = [c for c in COMPOUNDS if c != current_compound] or ["medium"]
+        candidates = [c for c in available if c != current_compound] or [available[0]]
     best = candidates[0]
     best_score = float("-inf")
     stint = max(1, remaining_laps)
@@ -122,7 +128,10 @@ def choose_pit_compound(
     return best
 
 
-def recommend_pit_action(observation, *, track_length_m: float = 400.0) -> tuple[bool, str | None]:
+def recommend_pit_action(
+    observation, *, track_length_m: float = 400.0, planned_pit_lap: int | None = None,
+    available_compounds: Sequence[str] | None = None,
+) -> tuple[bool, str | None]:
     """Return (pit_request, pit_compound) from the live RaceSituation."""
     situation = getattr(observation, "situation", None)
     if situation is None or not situation.pit_window_open or situation.pit_requested:
@@ -144,6 +153,12 @@ def recommend_pit_action(observation, *, track_length_m: float = 400.0) -> tuple
     should_pit = must_serve or (wear >= spec["cliff_wear"] + 0.05 and remaining >= 2)
     if not should_pit:
         return False, None
+    available = tuple(available_compounds or COMPOUNDS)
+    if must_serve and planned_pit_lap == situation.lap == 2 and compound == "soft":
+        preferred = ("hard", "medium") if track_deg > 1.0 else ("medium", "hard")
+        for candidate in preferred:
+            if candidate in available and candidate not in used:
+                return True, candidate
 
     next_compound = choose_pit_compound(
         current_compound=compound,
@@ -153,5 +168,6 @@ def recommend_pit_action(observation, *, track_length_m: float = 400.0) -> tuple
         total_laps=situation.total_laps,
         track_length_m=track_length_m,
         two_compound_satisfied=satisfied,
+        available_compounds=available,
     )
     return True, next_compound

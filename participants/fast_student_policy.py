@@ -22,6 +22,7 @@ from .vision_resnet_policy import (
     TUNED_CONTROLLER,
     _Conv,
     _affine,
+    _limit_blas_threads,
     _relu,
 )
 
@@ -251,6 +252,7 @@ class Driver:
         if not path.is_file():
             raise FileNotFoundError(f"Missing checkpoint: {path}")
         self.arch, self.weights, self.speed_cap, saved_ctrl = load_weights(path)
+        _limit_blas_threads()
         self.inference = _StudentInference(self.arch)
         self.controller = Controller(saved_ctrl if saved_ctrl is not None else self._default_controller)
 

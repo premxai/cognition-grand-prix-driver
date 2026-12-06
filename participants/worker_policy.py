@@ -29,23 +29,25 @@ class Driver:
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
             raise ValueError("Supply a directory containing a starter checkpoint")
-        grand_prix_weights = weights_dir / GRAND_PRIX_CHECKPOINT
         vision_resnet_weights = weights_dir / VISION_RESNET_CHECKPOINT
+        if vision_resnet_weights.is_file():
+            self.policy = VisionResNetDriver()
+            self.policy.load(weights_dir)
+            self._recent_track_speeds.clear()
+            return
+        grand_prix_weights = weights_dir / GRAND_PRIX_CHECKPOINT
         rookie_weights = weights_dir / ROOKIE_CHECKPOINT_NAME
         track_weights = weights_dir / "track.weights.npz"
         toy_weights = weights_dir / "toy.weights.json"
-        checkpoints = (grand_prix_weights, vision_resnet_weights, rookie_weights, track_weights, toy_weights)
+        checkpoints = (grand_prix_weights, rookie_weights, track_weights, toy_weights)
         count = sum(path.is_file() for path in checkpoints)
         if not count:
-            names = ", ".join(path.name for path in checkpoints)
+            names = ", ".join(path.name for path in (vision_resnet_weights, *checkpoints))
             raise FileNotFoundError(f"No starter checkpoint in {weights_dir}; expected one of: {names}")
         if count > 1:
             raise ValueError("Supply only one starter checkpoint")
         if grand_prix_weights.is_file():
             self.policy = GrandPrixDriver()
-            self.policy.load(weights_dir)
-        elif vision_resnet_weights.is_file():
-            self.policy = VisionResNetDriver()
             self.policy.load(weights_dir)
         elif rookie_weights.is_file():
             self.policy = RookieDriver()

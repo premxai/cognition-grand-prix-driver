@@ -50,7 +50,7 @@ class TyreStrategyTest(unittest.TestCase):
         )
         self.assertIn(next_compound, ("medium", "hard"))
 
-    def test_recommend_pit_action_triggers_near_cliff_and_final_window_lap(self):
+    def test_recommend_pit_action_serves_stop_when_window_opens(self):
         frame = np.zeros((16, 16, 3), dtype=np.uint8)
         worn_situation = RaceSituation(
             2, 4, 10, 2.0, 3.0, 0.72, True, "pending", False, False,
@@ -70,7 +70,18 @@ class TyreStrategyTest(unittest.TestCase):
         )
         obs_fresh = Observation(frame, 5.0, 20, "race", 0.15, situation=fresh_situation,
                                 car_state=CarState(0.0, 0.15, 0, "medium"))
-        self.assertEqual(recommend_pit_action(obs_fresh), (False, None))
+        pit, compound = recommend_pit_action(obs_fresh)
+        self.assertTrue(pit)
+        self.assertNotEqual(compound, "medium")
+
+        closed_situation = RaceSituation(
+            2, 1, 10, 2.0, 3.0, 0.98, False, "none", False, False,
+            tyre_compound="medium", tyre_age_laps=0.5, compounds_used=("medium",),
+            two_compound_satisfied=False,
+        )
+        obs_closed = Observation(frame, 5.0, 5, "race", 0.05, situation=closed_situation,
+                                 car_state=CarState(0.0, 0.05, 0, "medium"))
+        self.assertEqual(recommend_pit_action(obs_closed), (False, None))
 
     def test_pit_compound_uses_actual_track_length(self):
         frame = np.zeros((16, 16, 3), dtype=np.uint8)

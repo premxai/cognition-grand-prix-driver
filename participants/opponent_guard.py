@@ -27,6 +27,12 @@ def _clearance(car: OpponentReading) -> float:
     return (_CAR_WIDTH_M + car.width_m) / 2 + 0.10
 
 
+def _footprint_clearance(car: OpponentReading) -> float:
+    heading = car.relative_heading_rad
+    projected_width = abs(math.cos(heading)) * car.width_m + abs(math.sin(heading)) * car.length_m
+    return (_CAR_WIDTH_M + projected_width) / 2 + 0.10
+
+
 def _blocks_lane(car: OpponentReading, offset: float, ego_speed: float) -> bool:
     if car.longitudinal_m <= 0 or car.track_gap_m <= 0:
         return False
@@ -35,8 +41,7 @@ def _blocks_lane(car: OpponentReading, offset: float, ego_speed: float) -> bool:
     heading = car.relative_heading_rad
     if abs(heading) < 0.5 or ego_speed - car.track_closing_speed_mps > 0.5:
         return False
-    lateral_extent = (abs(math.cos(heading)) * car.width_m + abs(math.sin(heading)) * car.length_m) / 2
-    return abs(car.lateral_m) < _CAR_WIDTH_M / 2 + lateral_extent + 0.10
+    return abs(car.lateral_m) < _footprint_clearance(car)
 
 
 def _passing_steering(observation: Observation, side: int, x: np.ndarray, center: np.ndarray) -> float | None:
@@ -93,7 +98,7 @@ class OpponentGuard:
             for side in sides:
                 if not len(center) or any(
                     abs(car.lateral_m - (float(np.interp(car.longitudinal_m, x, center))
-                                         + side * _PASS_OFFSET_M)) < _clearance(car)
+                                         + side * _PASS_OFFSET_M)) < _footprint_clearance(car)
                     for car, _ in nearby if car.track_gap_m > -0.85
                 ):
                     continue

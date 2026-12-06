@@ -84,6 +84,16 @@ class OpponentGuardTest(unittest.TestCase):
         self.assertLessEqual(passing_speed, 4.1)
         self.assertIs(self.drive(action=base), base)
 
+    def test_pass_avoids_the_corner_of_a_diagonally_stopped_car(self):
+        self.frame = np.full((120, 160, 3), 75, dtype=np.uint8)
+        leader = OpponentReading(valid=True, range_m=1.6, longitudinal_m=1.6, track_gap_m=1.6,
+                                 track_closing_speed_mps=2, length_m=0.58, width_m=0.31)
+        diagonal = OpponentReading(valid=True, range_m=2.34, longitudinal_m=2.1, lateral_m=1.03,
+                                   track_gap_m=2.1, track_closing_speed_mps=4,
+                                   relative_heading_rad=-math.pi / 4, length_m=0.58, width_m=0.31)
+        action = self.drive(leader, diagonal, action=Action(0.0, 5.0))
+        self.assertLess(action.steering_rad, 0)
+
     def test_solo_invalid_behind_distant_or_outside_lane_leaves_action_alone(self):
         close = OpponentReading(valid=True, range_m=2, longitudinal_m=2, track_gap_m=2)
         self.assertIs(self.drive(close, phase="practice"), self.base_action)

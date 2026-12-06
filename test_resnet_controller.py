@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from participants.vision_resnet_policy import CHECKPOINT, TUNED_CONTROLLER, Controller, ControllerConfig, Driver
+from participants.vision_resnet_policy import CHECKPOINT, TUNED_CONTROLLER, Controller, ControllerConfig, Driver, _Inference
 from participants.worker_policy import Driver as Worker
 from simulation.grand_prix.policy import CarState, Observation
 from tune_resnet import feasible, lap_cost, RACE_LAPS
@@ -50,6 +50,16 @@ class ResNetControllerTest(unittest.TestCase):
             for worker, expected in ((Worker(), TUNED_CONTROLLER), (Worker(config), config)):
                 worker.load(Path("weights"))
                 self.assertIs(worker.policy.controller_config, expected)
+
+    def test_max_pool_matches_padded_3x3_stride_2_reference(self):
+        inference = _Inference()
+        rng = np.random.default_rng(42)
+        for _ in range(2):
+            stem = rng.uniform(-10, -1, size=inference.stem.out.shape).astype(np.float32)
+            padded = np.pad(stem, ((1, 1), (1, 1), (0, 0)), constant_values=-np.inf)
+            windows = np.lib.stride_tricks.sliding_window_view(padded, (3, 3), axis=(0, 1))
+            expected = windows[::2, ::2].max(axis=(-2, -1))
+            np.testing.assert_array_equal(inference._max_pool(stem), expected)
 
     def test_worker_warms_the_race_path_and_resets_driving_state(self):
         def load(driver, _weights):

@@ -1,7 +1,9 @@
 """Refit only the distilled student's speed readout using paired RGB augmentations."""
 
 import argparse
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 
@@ -44,7 +46,7 @@ def refit(checkpoint: Path, shards: list[Path], output_dir: Path, *, variants: i
     if variants < 1:
         raise ValueError("variants must be positive")
     output = output_dir / CHECKPOINT
-    if output.resolve() == checkpoint.resolve():
+    if output.resolve() == checkpoint.resolve() or (output.exists() and os.path.samefile(checkpoint, output)):
         raise ValueError("output must not overwrite the original checkpoint")
 
     _limit_blas_threads()
@@ -70,7 +72,14 @@ def refit(checkpoint: Path, shards: list[Path], output_dir: Path, *, variants: i
     arrays["head.4.weight"][:, 1] += delta[:-1]
     arrays["head.4.bias"][1] += delta[-1]
     output_dir.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(output, **arrays)
+    temporary = NamedTemporaryFile(dir=output_dir, delete=False)
+    temporary_path = Path(temporary.name)
+    try:
+        with temporary:
+            np.savez_compressed(temporary, **arrays)
+        os.replace(temporary_path, output)
+    finally:
+        temporary_path.unlink(missing_ok=True)
     return output
 
 

@@ -1,6 +1,7 @@
 import numpy as np
+import pytest
 
-from participants.fast_student_lighting import SpeedFit, lighting_variant
+from participants.fast_student_lighting import CHECKPOINT, SpeedFit, lighting_variant, refit
 
 
 def test_lighting_variant_is_repeatable_and_preserves_frame_format():
@@ -22,3 +23,17 @@ def test_speed_fit_can_preserve_clean_speed_while_correcting_paired_variant():
     delta = fit.correction(ridge=0.001)
     assert abs(clean @ delta[:-1] + delta[-1]) < 0.001
     assert abs(variant @ delta[:-1] + delta[-1] + 0.25) < 0.001
+
+
+@pytest.mark.parametrize("hard_link", [False, True])
+def test_refit_rejects_checkpoint_as_output(tmp_path, hard_link):
+    checkpoint = tmp_path / CHECKPOINT
+    checkpoint.write_bytes(b"original checkpoint")
+    output_dir = tmp_path / "out" if hard_link else tmp_path
+    if hard_link:
+        output_dir.mkdir()
+        (output_dir / CHECKPOINT).hardlink_to(checkpoint)
+
+    with pytest.raises(ValueError, match="output must not overwrite the original checkpoint"):
+        refit(checkpoint, [], output_dir, variants=1, seed=0, ridge=0.001)
+    assert checkpoint.read_bytes() == b"original checkpoint"

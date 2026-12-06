@@ -52,13 +52,13 @@ def _passing_steering(
         np.stack((center[samples_at - 1], center[samples_at], center[samples_at + 1])),
         axis=0,
     )
-    route = lane_center[:, None] + side * _PASS_OFFSET_M + np.array([-0.15, 0.0, 0.15])
+    route = lane_center[:, None] + side * _PASS_OFFSET_M + np.array([-0.18, 0.0, 0.18])
     cols = np.searchsorted(_LATERAL, route).clip(0, len(_LATERAL) - 1)
     rows, ground_cols, visible = preview.ground_pixels
     samples_at = samples_at[:, None]
     samples = frame[rows[samples_at], ground_cols[samples_at, cols]]
     road = visible[samples_at, cols] & _road_mask(samples, preview.profile)
-    if np.count_nonzero(road.all(axis=1)) < (len(road) + 1) // 2:
+    if np.count_nonzero(road.all(axis=1)) < max(2, (len(road) * 3 + 4) // 5):
         return None
     forward = min(x[-1], 1.0 + 0.20 * observation.speed_mps)
     lateral = float(np.interp(forward, x[samples_at[:, 0]], lane_center)) + side * _PASS_OFFSET_M
@@ -104,6 +104,15 @@ class OpponentGuard:
         ):
             self.side = 0
 
+        # Abort an active pass before entering a sharp corner if not yet side-by-side.
+        if self.side and abs(action.steering_rad) >= 0.10:
+            side_by_side = any(
+                -0.75 <= car.track_gap_m <= 0.70 and abs(car.lateral_m) < 1.0
+                for car, _ in nearby
+            )
+            if not side_by_side:
+                self.side = 0
+
         # Identify spun/reversed/oncoming hazards ahead and avoid passing into their nose.
         hazards = [car for car, _ in nearby if _is_oncoming_or_spun(car, ego_speed)]
         blocked_sides: set[int] = set()
@@ -112,8 +121,8 @@ class OpponentGuard:
             if abs(nose_lat) > 0.15:
                 blocked_sides.add(1 if nose_lat > 0 else -1)
 
-        # Only initiate a new pass on straights (abs(steering) < 0.09); continue an active pass.
-        can_start_pass = abs(action.steering_rad) < 0.09
+        # Only initiate a new pass on straights (abs(steering) < 0.08); continue an active pass.
+        can_start_pass = abs(action.steering_rad) < 0.08
         if self.side or (blockers and can_start_pass):
             preview = _tick_preview.get()
             if preview is None or preview.frame is not observation.frame:
@@ -142,11 +151,11 @@ class OpponentGuard:
                     passing = True
                     break
 
-        if passing and not hazards:
+        if passing and not hazards and abs(action.steering_rad) < 0.08:
             pass_blocked = any(
                 car.longitudinal_m > 0
                 and car.track_gap_m > 0
-                and abs(offset) < _clearance(car) - 0.02
+                and min(abs(offset), abs(car.lateral_m)) < _clearance(car) + 0.04
                 for car, offset in nearby
             )
             if not pass_blocked:
@@ -166,7 +175,7 @@ class OpponentGuard:
                 else:
                     speed = min(speed, max(0.0, 1.5 * (gap - 0.60)))
 
-        # Longitudinal speed cap: tight clearance while actively passing, wide safe buffer when following.
+        # Longitudinal speed cap: check both projected lane offset and actual lateral overlap.
         in_curve = abs(action.steering_rad) > 0.06
         if passing:
             follow_blockers = [
@@ -174,7 +183,13 @@ class OpponentGuard:
                 for car, offset in nearby
                 if car.longitudinal_m > 0
                 and car.track_gap_m > 0
-                and abs(offset) < _clearance(car) - 0.02
+                and (
+                    min(abs(offset), abs(car.lateral_m)) < _clearance(car)
+                    or (
+                        (in_curve or abs(car.relative_heading_rad) > 0.18)
+                        and min(abs(offset), abs(car.lateral_m)) < _clearance(car) + 0.14
+                    )
+                )
             ]
         else:
             follow_blockers = [
@@ -183,10 +198,10 @@ class OpponentGuard:
                 if car.longitudinal_m > 0
                 and car.track_gap_m > 0
                 and (
-                    abs(offset) < _clearance(car)
+                    min(abs(offset), abs(car.lateral_m)) < _clearance(car)
                     or (
-                        (in_curve or abs(car.relative_heading_rad) > 0.15 or car.track_gap_m < 2.2)
-                        and min(abs(offset), abs(car.lateral_m)) < _clearance(car) + 0.18
+                        (in_curve or abs(car.relative_heading_rad) > 0.15 or car.track_gap_m < 2.5)
+                        and min(abs(offset), abs(car.lateral_m)) < _clearance(car) + 0.20
                     )
                 )
             ]
@@ -194,16 +209,18 @@ class OpponentGuard:
             gap = min(car.longitudinal_m, car.track_gap_m) - (_CAR_LENGTH_M + car.length_m) / 2
             closing = max(0.0, car.track_closing_speed_mps)
             if passing:
-                desired_gap = 0.35 + 0.06 * ego_speed
-                cap_distance = desired_gap + 0.25 + closing ** 2 / 9.0
+                desired_gap = 0.50 + 0.08 * ego_speed
+                cap_distance = desired_gap + 0.45 + closing ** 2 / 7.0
             else:
-                desired_gap = 0.75 + 0.12 * ego_speed
-                cap_distance = desired_gap + 0.55 + closing ** 2 / 7.5
+                desired_gap = 0.85 + 0.14 * ego_speed
+                cap_distance = desired_gap + 0.70 + closing ** 2 / 6.0
             if gap <= cap_distance:
                 lead_speed = max(0.0, ego_speed - car.track_closing_speed_mps)
                 margin_err = max(0.0, desired_gap - gap)
-                safe_speed = max(0.0, lead_speed - 2.5 * margin_err - 0.5 * closing)
-                if gap < 0.35:
+                safe_speed = max(0.0, lead_speed - 3.2 * margin_err - 1.0 * closing)
+                if gap < 0.45 and closing > 0.2:
+                    safe_speed = 0.0
+                elif gap < 0.45:
                     safe_speed = min(safe_speed, max(0.0, lead_speed - 2.0))
                 speed = min(speed, safe_speed)
 

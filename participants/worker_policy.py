@@ -53,6 +53,8 @@ class Driver:
 
     def drive(self, observation: Observation) -> Action:
         action = self._drive(observation)
+        if action.pit_request:
+            return action
         try:
             pit, compound = recommend_pit_action(observation)
         except (AttributeError, TypeError, ValueError):

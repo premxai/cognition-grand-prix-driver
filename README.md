@@ -76,9 +76,13 @@ can be private, but it must not be gated. Keep weights and secrets out of
 the source repository. Check your receipt for the portal's validation result.
 Starting from an export? [Commit your source and get its SHA](SUBMISSION.md#local-intake-rehearsal).
 
-The portal loads `driver:Drive`. The default driver loads exactly one of:
-`grand-prix.weights.npz`, `rookie.weights.npz`, `track.weights.npz`, or
-`toy.weights.json`. The lowercase `driver:drive` remains available for local tools.
+The portal loads `driver:Drive`. This research branch's entry point requires
+`compact-gate-ppo.weights.npz` from
+[`premxai/cognition-grand-prix-driver-weights@c941c7b61063198fdeb3bda6cac1fcc16a6eadb8`](https://huggingface.co/premxai/cognition-grand-prix-driver-weights/tree/c941c7b61063198fdeb3bda6cac1fcc16a6eadb8).
+The checkpoint is verified and the driver warms up in `load()`. It does not
+download anything or read files during steps. This revision is a practice
+candidate only, not an official entry. The lowercase `driver:drive` still
+loads the legacy checkpoints for local tools.
 
 You can replace your submission before the cutoff in the
 [15-minute practice window](PRACTICE.md#portal-practice). Your latest entry

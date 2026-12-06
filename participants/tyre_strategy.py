@@ -7,7 +7,7 @@ hardcoded track names.
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Mapping, Sequence
 
 COMPOUNDS = ("soft", "medium", "hard")
 
@@ -107,14 +107,16 @@ def choose_pit_compound(
     total_laps: int = 10,
     track_length_m: float = 400.0,
     two_compound_satisfied: bool = False,
+    available_compounds: Sequence[str] | None = None,
 ) -> str:
     """Pick the best tyre compound to fit at a pit stop for the remaining laps."""
+    available = tuple(available_compounds or COMPOUNDS)
     candidates = [
-        c for c in COMPOUNDS
-        if two_compound_satisfied or c not in compounds_used or len(COMPOUNDS) == 1
+        c for c in available
+        if two_compound_satisfied or c not in compounds_used
     ]
     if not candidates:
-        candidates = [c for c in COMPOUNDS if c != current_compound] or ["medium"]
+        candidates = [c for c in available if c != current_compound] or [available[0]]
     best = candidates[0]
     best_score = float("-inf")
     stint = max(1, remaining_laps)
@@ -128,6 +130,7 @@ def choose_pit_compound(
 
 def recommend_pit_action(
     observation, *, track_length_m: float = 400.0, planned_pit_lap: int | None = None,
+    available_compounds: Sequence[str] | None = None,
 ) -> tuple[bool, str | None]:
     """Return (pit_request, pit_compound) from the live RaceSituation."""
     situation = getattr(observation, "situation", None)
@@ -150,10 +153,11 @@ def recommend_pit_action(
     should_pit = must_serve or (wear >= spec["cliff_wear"] + 0.05 and remaining >= 2)
     if not should_pit:
         return False, None
+    available = tuple(available_compounds or COMPOUNDS)
     if must_serve and planned_pit_lap == situation.lap == 2 and compound == "soft":
         preferred = ("hard", "medium") if track_deg > 1.0 else ("medium", "hard")
         for candidate in preferred:
-            if candidate not in used:
+            if candidate in available and candidate not in used:
                 return True, candidate
 
     next_compound = choose_pit_compound(
@@ -164,5 +168,6 @@ def recommend_pit_action(
         total_laps=situation.total_laps,
         track_length_m=track_length_m,
         two_compound_satisfied=satisfied,
+        available_compounds=available,
     )
     return True, next_compound

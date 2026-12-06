@@ -11,7 +11,7 @@ from driver import Drive
 from participants.garage_vision import CHECKPOINT_FORMAT, VisionPolicy
 from participants.garage_rollouts import collect
 from participants.garage_vision_train import load_rollout_data, load_training_data, validate_rollout_split
-from participants.rookie_policy import VISION_CHECKPOINT_NAME
+from participants.rookie_policy import CHECKPOINT_NAME, VISION_CHECKPOINT_NAME
 from simulation.grand_prix.policy import Action, Observation
 
 
@@ -56,6 +56,16 @@ class GarageVisionTests(unittest.TestCase):
         _, train, validation, report = load_training_data(self.root, torch.device("cpu"))
         self.assertEqual({train.item(), validation.item()}, {0, 1})
         self.assertCountEqual(report["train"]["shards"] + report["validation"]["shards"], train_shards)
+
+    def test_worker_prefers_vision_only_for_the_shared_rookie_release(self):
+        for name in (CHECKPOINT_NAME, VISION_CHECKPOINT_NAME):
+            (self.root / name).touch()
+        with patch("participants.garage_vision.Driver") as vision:
+            Drive().load(self.root)
+            vision.return_value.load.assert_called_once_with(self.root)
+        (self.root / "track.weights.npz").touch()
+        with self.assertRaisesRegex(ValueError, "Supply only one starter checkpoint"):
+            Drive().load(self.root)
 
     def test_rollout_records_reference_actions_and_training_undoes_the_speed_bonus(self):
         observation = Observation(np.zeros((120, 160, 3), dtype=np.uint8), 4.0, 0, "practice")

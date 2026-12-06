@@ -35,22 +35,22 @@ class Driver:
         track_weights = weights_dir / "track.weights.npz"
         toy_weights = weights_dir / "toy.weights.json"
         checkpoints = (grand_prix_weights, rookie_weights, vision_weights, track_weights, toy_weights)
-        count = sum(path.is_file() for path in checkpoints)
-        if not count:
+        present = {path for path in checkpoints if path.is_file()}
+        if not present:
             names = ", ".join(path.name for path in checkpoints)
             raise FileNotFoundError(f"No starter checkpoint in {weights_dir}; expected one of: {names}")
-        if count > 1:
+        if len(present) > 1 and present != {rookie_weights, vision_weights}:
             raise ValueError("Supply only one starter checkpoint")
         if grand_prix_weights.is_file():
             self.policy = GrandPrixDriver()
-            self.policy.load(weights_dir)
-        elif rookie_weights.is_file():
-            self.policy = RookieDriver()
             self.policy.load(weights_dir)
         elif vision_weights.is_file():
             from .garage_vision import Driver as VisionDriver
 
             self.policy = VisionDriver()
+            self.policy.load(weights_dir)
+        elif rookie_weights.is_file():
+            self.policy = RookieDriver()
             self.policy.load(weights_dir)
         elif track_weights.is_file():
             self.policy = load_track_policy(track_weights)

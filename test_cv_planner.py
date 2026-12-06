@@ -51,3 +51,15 @@ class CenterlineTest(unittest.TestCase):
         self.assertIsNone(preview.profile)
         for normal, shared in zip(_centerline(frame), preview.centerline):
             np.testing.assert_array_equal(normal, shared)
+
+    def test_tinted_near_road_does_not_hide_neutral_road_ahead(self):
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        frame[114:, 90:230] = [105, 75, 110]
+        frame[:114, 90:230] = 80
+        preview = RoadPreview(frame)
+        self.assertIsNotNone(preview.profile)
+        rows, _, _ = preview.ground_pixels
+        self.assertGreaterEqual(rows[0], 114)
+        self.assertLess(rows[-1], 114)
+        forward, _ = preview.centerline
+        np.testing.assert_array_equal(forward, _DISTANCES)

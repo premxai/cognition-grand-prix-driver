@@ -36,10 +36,12 @@ def _road_mask(samples: np.ndarray, profile=None) -> np.ndarray:
     red, green, blue = samples.transpose(2, 0, 1)
     rg, bg = red - green, blue - green
     road = (green >= 14) & (green <= 245)
+    stock = (np.abs(rg) <= 23) & (np.abs(bg) <= 26)
     if profile is None:
-        return road & (np.abs(rg) <= 23) & (np.abs(bg) <= 26)
+        return road & stock
     rg_low, rg_high, bg_low, bg_high = profile
-    return road & (rg >= rg_low) & (rg <= rg_high) & (bg >= bg_low) & (bg <= bg_high)
+    adapted = (rg >= rg_low) & (rg <= rg_high) & (bg >= bg_low) & (bg <= bg_high)
+    return road & (stock | adapted)
 
 
 class RoadPreview:

@@ -140,7 +140,7 @@ def recommend_pit_action(observation, *, track_length_m: float = 400.0) -> tuple
     satisfied = bool(getattr(situation, "two_compound_satisfied", len(set(used)) >= 2))
     track_deg = float(getattr(situation, "track_degradation", 1.0))
 
-    last_window_lap = situation.lap >= max(2, situation.total_laps - 1)
+    last_window_lap = situation.lap >= max(2, situation.total_laps // 2)
     near_cliff = wear >= spec["cliff_wear"] - 0.08
     must_serve = not situation.mandatory_stop_served or not satisfied
     should_pit = (must_serve and (near_cliff or last_window_lap)) or (wear >= spec["cliff_wear"] + 0.05 and remaining >= 2)

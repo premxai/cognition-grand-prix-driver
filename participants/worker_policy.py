@@ -11,7 +11,7 @@ from .model import make_policy
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as RookieDriver
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
-from .tyre_strategy import choose_starting_tyre as default_starting_tyre
+from .tyre_strategy import choose_starting_tyre as default_starting_tyre, recommend_pit_action
 
 
 class Driver:
@@ -52,6 +52,16 @@ class Driver:
         self._recent_track_speeds.clear()
 
     def drive(self, observation: Observation) -> Action:
+        action = self._drive(observation)
+        try:
+            pit, compound = recommend_pit_action(observation)
+        except (AttributeError, TypeError, ValueError):
+            pit, compound = False, None
+        if pit:
+            return Action(action.steering_rad, action.target_speed_mps, pit_request=True, pit_compound=compound)
+        return action
+
+    def _drive(self, observation: Observation) -> Action:
         if isinstance(self.policy, (GrandPrixDriver, RookieDriver)):
             return self.policy.drive(observation)
         if isinstance(self.policy, TrackPolicy):

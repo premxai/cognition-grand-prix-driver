@@ -1,13 +1,18 @@
 """Pinned NumPy-only compact gate PPO candidate."""
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
+from simulation.grand_prix.policy import Observation
+
+from .cv_planner import Driver as CVDriver
 from .opponent_guard import OpponentGuard
 from .vision_resnet_policy import Controller, Driver as VisionDriver, _limit_blas_threads
 from .worker_policy import Driver
@@ -17,6 +22,7 @@ CHANNELS = (12, 24, 32)
 CHECKPOINT = "compact-gate-ppo.weights.npz"
 WEIGHTS_REVISION = "c941c7b61063198fdeb3bda6cac1fcc16a6eadb8"
 CHECKPOINT_SHA256 = "984f431299fee00b631063a7123023aa13a0fa5032ef6f11a4c507438362bb09"
+INFERENCE_BUDGET_S = 0.015
 
 
 @lru_cache(maxsize=8)
@@ -51,7 +57,37 @@ class _Inference:
         return x
 
 
+class _InferenceUnavailable(Exception):
+    pass
+
+
+class _BudgetedInference:
+    def __init__(self, weights):
+        self._inference = _Inference()
+        self._executor = ThreadPoolExecutor(max_workers=1)
+        self._pending = None
+        self._executor.submit(
+            self._inference.predict, np.zeros((240, 320, 3), dtype=np.uint8), 0.0, weights,
+        ).result()
+
+    def predict(self, frame, speed_mps, weights):
+        deadline = monotonic() + INFERENCE_BUDGET_S
+        if self._pending is not None and not self._pending.done():
+            raise _InferenceUnavailable
+        self._pending = self._executor.submit(self._inference.predict, frame.copy(), speed_mps, weights)
+        try:
+            result = self._pending.result(timeout=max(0.0, deadline - monotonic()))
+        except TimeoutError:
+            raise _InferenceUnavailable from None
+        if monotonic() >= deadline:
+            raise _InferenceUnavailable
+        return result
+
+
 class CompactGateDriver(Driver):
+    def _make_inference(self, weights):
+        return _Inference()
+
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
             raise ValueError(f"Stage {CHECKPOINT} from weights revision {WEIGHTS_REVISION}")
@@ -64,8 +100,22 @@ class CompactGateDriver(Driver):
             policy.speed_cap = float(checkpoint["speed_cap"].item())
             policy.weights = {name: np.ascontiguousarray(checkpoint[name], dtype=np.float32)
                               for name in checkpoint.files if name not in {"format", "speed_cap"}}
-        policy.inference = _Inference()
+        policy.inference = self._make_inference(policy.weights)
         policy.controller = Controller(self._vision_controller)
         self.policy = policy
         self._opponent_guard = OpponentGuard()
         self._warmup_vision()
+
+
+class BudgetedCompactGateDriver(CompactGateDriver):
+    _fallback = CVDriver()
+
+    def _make_inference(self, weights):
+        self._fallback.drive(Observation(np.full((240, 320, 3), 80, dtype=np.uint8), 0.0, 0, "practice"))
+        return _BudgetedInference(weights)
+
+    def _drive(self, observation):
+        try:
+            return super()._drive(observation)
+        except _InferenceUnavailable:
+            return self._fallback.drive(observation)

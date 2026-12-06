@@ -9,9 +9,10 @@ import torch
 
 from driver import Drive
 from participants.garage_vision import CHECKPOINT_FORMAT, VisionPolicy
-from participants.garage_vision_train import load_training_data
+from participants.garage_rollouts import collect
+from participants.garage_vision_train import load_rollout_data, load_training_data
 from participants.rookie_policy import VISION_CHECKPOINT_NAME
-from simulation.grand_prix.policy import Observation
+from simulation.grand_prix.policy import Action, Observation
 
 
 class GarageVisionTests(unittest.TestCase):
@@ -55,3 +56,32 @@ class GarageVisionTests(unittest.TestCase):
         _, train, validation, report = load_training_data(self.root, torch.device("cpu"))
         self.assertEqual({train.item(), validation.item()}, {0, 1})
         self.assertCountEqual(report["train"]["shards"] + report["validation"]["shards"], train_shards)
+
+    def test_rollout_records_reference_actions_and_training_undoes_the_speed_bonus(self):
+        observation = Observation(np.zeros((120, 160, 3), dtype=np.uint8), 4.0, 0, "practice")
+
+        def run_lap(drive, config, *, cutoff_s):
+            self.assertEqual((config.map_name, config.seed, config.camera_seed), ("Spa", 17, 17))
+            self.assertAlmostEqual(drive(observation).target_speed_mps, 3.9375)
+            return {"valid": True}
+
+        with (patch("participants.garage_rollouts.RookieDriver") as expert,
+              patch("participants.garage_rollouts.run_lap", side_effect=run_lap)):
+            expert.return_value.drive.return_value = Action(0.075, 3.9375)
+            report = collect(("Spa", 17, self.root, None, self.root))
+
+        frames, speeds, labels = load_rollout_data([Path(report["path"])], torch.device("cpu"))
+        self.assertEqual(frames.shape, (1, 3, 96, 128))
+        self.assertEqual(speeds.item(), 4.0)
+        self.assertAlmostEqual(labels[0, 0].item(), 0.075 / 0.4)
+        self.assertAlmostEqual(labels[0, 1].item(), (3.75 - 1.0) / 4.4)
+
+    def test_rollout_loader_rejects_the_holdout_circuit_and_scoring_seed(self):
+        path = self.root / "rollout.npz"
+        for track, seed in (("Zandvoort", 17), ("Spa", 100)):
+            with self.subTest(track=track, seed=seed):
+                np.savez(path, track=track, seed=seed,
+                         frames=np.zeros((1, 120, 160, 3), dtype=np.uint8),
+                         speeds=np.ones(1, dtype=np.float32), actions=np.zeros((1, 2), dtype=np.float32))
+                with self.assertRaisesRegex(ValueError, "training circuit and seed"):
+                    load_rollout_data([path], torch.device("cpu"))

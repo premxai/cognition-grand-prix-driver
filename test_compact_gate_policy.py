@@ -84,3 +84,51 @@ def test_fallback_preserves_pit_and_discards_late_prediction(monkeypatch):
     assert fresh.steering_rad == pytest.approx(0.2)
     assert fresh.target_speed_mps == 4.0
     assert seen[-1] == (5.0, 200)
+
+
+def test_road_roi_crops_and_normalizes_each_frame():
+    frame = np.zeros((240, 320, 3), np.uint8)
+    frame[:91] = 255
+    assert compact_gate_policy.road_roi(frame).shape == (32, 64, 3)
+    assert not np.any(compact_gate_policy.road_roi(frame))
+    assert not np.any(compact_gate_policy.normalize_roi(compact_gate_policy.road_roi(frame)))
+
+    frame[91:, :160] = (80, 40, 120)
+    frame[91:, 160:] = (160, 120, 200)
+    roi = compact_gate_policy.normalize_roi(compact_gate_policy.road_roi(frame))
+    np.testing.assert_allclose(roi.mean(axis=(0, 1)), 0, atol=1e-4)
+    np.testing.assert_allclose(roi.std(axis=(0, 1)), 1, atol=1e-4)
+
+
+@pytest.mark.parametrize("frame_count", (1, 2))
+def test_road_driver_uses_supplied_previous_frame_and_preserves_lap_two_pit(frame_count, tmp_path, monkeypatch):
+    monkeypatch.setattr(compact_gate_policy, "INFERENCE_BUDGET_S", 1.0)
+    weights = {"format": compact_gate_policy.ROI_FORMAT, "speed_cap": 8.0, "frame_count": frame_count}
+    for index, (inputs, outputs) in enumerate(zip((3 * frame_count, 12, 24), (12, 24, 32))):
+        weights[f"lite.{index}.weight"] = np.zeros((9 * inputs, outputs), np.float32)
+        weights[f"lite.{index}.bias"] = np.zeros(outputs, np.float32)
+    for index, (inputs, outputs) in enumerate(zip((1026, 96, 32), (96, 32, 2))):
+        weights[f"head.{2 * index}.weight"] = np.zeros((inputs, outputs), np.float32)
+        weights[f"head.{2 * index}.bias"] = np.zeros(outputs, np.float32)
+    weights["head.4.bias"][1] = 2.0
+    np.savez(tmp_path / compact_gate_policy.ROI_CHECKPOINT, **weights)
+    driver = compact_gate_policy.RoadCompactGateDriver()
+    driver.load(tmp_path)
+    current = np.zeros((240, 320, 3), np.uint8)
+    current[:, :160] = 255
+    previous = current[:, ::-1].copy()
+    driver.drive(Observation(current, 4.0, 0, "practice"))
+    inference = driver.policy.inference._inference
+    if frame_count == 2:
+        np.testing.assert_array_equal(inference.image[:, :, :3], inference.image[:, :, 3:])
+    situation = RaceSituation(position=1, lap=2, total_laps=10, gap_ahead_m=None, gap_behind_m=None,
+                              grip_fraction=1.0, pit_window_open=True, pit_status="approach",
+                              pit_requested=False, mandatory_stop_served=False, tyre_compound="hard",
+                              compounds_used=("hard",))
+    action = driver.drive(Observation(current, 4.0, 1, "race", situation=situation, previous_frame=previous))
+    assert action.pit_request and action.pit_compound != "hard"
+    assert action.target_speed_mps <= 8.0
+    if frame_count == 2:
+        np.testing.assert_array_equal(inference.image[:, :, 3:], -inference.image[:, :, :3])
+    else:
+        assert inference.image.shape[2] == 3

@@ -119,6 +119,20 @@ def test_final_output_keeps_opponent_braking_and_mandatory_pit(monkeypatch):
     assert action.pit_request and action.pit_compound == "medium"
 
 
+@pytest.mark.parametrize("lap", [2, 3])
+def test_pit_compound_respects_race_availability(monkeypatch, lap):
+    monkeypatch.setattr(compact_gate_policy.Driver, "_drive", lambda self, obs: Action(0.0, 4.0))
+    driver = Drive()
+    assert driver.choose_starting_tyre({
+        "available_compounds": ("soft", "hard"), "track_degradation": 1.0,
+    }) == "soft"
+    situation = RaceSituation(1, lap, 10, None, None, 1.0, True, "approach", False, False,
+                              tyre_compound="soft", compounds_used=("soft",), track_degradation=1.0)
+    frame = np.full((240, 320, 3), 80, dtype=np.uint8)
+    action = driver.drive(Observation(frame, 4.0, 0, "race", situation=situation))
+    assert action.pit_request and action.pit_compound == "hard"
+
+
 def test_curvature_braking_slews_without_raising_the_underlying_action(monkeypatch):
     requested = iter((8.8, 8.8, 8.8, 3.0, 8.8))
     ceilings = iter((8.0, 4.0, 4.0, 4.0, 4.0))

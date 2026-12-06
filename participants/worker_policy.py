@@ -14,6 +14,7 @@ from .opponent_guard import OpponentGuard
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as RookieDriver
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
+from .tyre_strategy import COMPOUNDS
 from .tyre_strategy import choose_starting_tyre as default_starting_tyre, recommend_pit_action
 from .vision_resnet_policy import (
     CHECKPOINT as VISION_RESNET_CHECKPOINT,
@@ -30,9 +31,11 @@ class Driver:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)
         self._vision_controller = vision_controller
         self._opponent_guard = OpponentGuard()
+        self._available_compounds = COMPOUNDS
         self.policy = None
 
     def choose_starting_tyre(self, race_info: dict) -> str:
+        self._available_compounds = tuple(race_info.get("available_compounds") or COMPOUNDS)
         chooser = getattr(self.policy, "choose_starting_tyre", None)
         if callable(chooser):
             return chooser(race_info)
@@ -91,7 +94,8 @@ class Driver:
         if action.pit_request:
             return action
         try:
-            pit, compound = recommend_pit_action(observation, planned_pit_lap=self._planned_pit_lap)
+            pit, compound = recommend_pit_action(observation, planned_pit_lap=self._planned_pit_lap,
+                                                 available_compounds=self._available_compounds)
         except (AttributeError, TypeError, ValueError):
             pit, compound = False, None
         if pit:

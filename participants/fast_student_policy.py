@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,6 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from simulation.grand_prix.policy import Action, Observation
 
-from .cv_planner import RoadPreview
 from .vision_resnet_policy import (
     MEAN,
     SPEED_SCALE,
@@ -45,56 +45,41 @@ FAST_STUDENT_CONTROLLER = ControllerConfig(
     side_ray_weight=TUNED_CONTROLLER.side_ray_weight,
 )
 
-_QUALIFYING_SPEED_MULTIPLIER = 1.09
-_FULL_BOOST_STEER_RAD = 0.085
-_ZERO_BOOST_STEER_RAD = 0.17
+_QUALIFYING_SPEED_MULTIPLIER = 1.50 / TUNED_CONTROLLER.speed_scale
+_HIGH_SPEED_STEERING_GAIN = 1.065
+_LATERAL_ACCEL_TIMES_WHEELBASE = 6.0
 _BOOST_RISE_PER_TICK_MPS = 5.0 / 20.0
-_PREVIEW_PERIOD_TICKS = 4
-_PREVIEW_CONFIDENCE = 0.35
-_LOW_CONFIDENCE_BOOST_CAP_MPS = 6.9
+_BRAKING_MARGIN_MPS = 0.30
 
 
-def _smoothstep(value: float) -> float:
-    value = min(1.0, max(0.0, value))
-    return value * value * (3.0 - 2.0 * value)
-
-
-class _QualifyingSpeed:
+class _QualifyingPreset:
     def __init__(self) -> None:
         self.previous_key: tuple[str, int] | None = None
         self.previous_boost = 0.0
-        self.preview_tick = -_PREVIEW_PERIOD_TICKS
-        self.ceiling = SPEED_SCALE
+        self.previous_steering = 0.0
 
     def apply(self, observation: Observation, action: Action, speed_cap: float) -> Action:
         phase, tick = observation.phase, observation.tick
+        speed, steering = action.target_speed_mps, action.steering_rad
         if self.previous_key != (phase, tick - 1):
             self.previous_boost = 0.0
-            self.preview_tick = tick - _PREVIEW_PERIOD_TICKS
+            self.previous_steering = steering
+        steering_change = steering - self.previous_steering
         self.previous_key = (phase, tick)
+        self.previous_steering = steering
 
-        speed = action.target_speed_mps
-        speed_cap = min(speed_cap, SPEED_SCALE)
-        steer_weight = _smoothstep((_ZERO_BOOST_STEER_RAD - abs(action.steering_rad))
-                                   / (_ZERO_BOOST_STEER_RAD - _FULL_BOOST_STEER_RAD))
-        boost = (_QUALIFYING_SPEED_MULTIPLIER - 1.0) * speed * _smoothstep(speed) * steer_weight
-        boost = min(boost, speed_cap - speed)
-        if boost <= 0.0:
-            self.previous_boost = 0.0
-            return action
+        speed_fraction = min(1.0, max(0.0, observation.speed_mps / SPEED_SCALE))
+        steering *= 1.0 + speed_fraction * (_HIGH_SPEED_STEERING_GAIN - 1.0)
+        steering = min(STEER_SCALE, max(-STEER_SCALE, steering))
+        anticipated = steering + 0.5 * steering_change
+        curvature = math.tan(min(0.45, max(abs(steering), abs(anticipated))))
+        ceiling = min(speed_cap, math.sqrt(_LATERAL_ACCEL_TIMES_WHEELBASE / max(curvature, 0.001)))
 
-        if tick - self.preview_tick >= _PREVIEW_PERIOD_TICKS:
-            self.preview_tick = tick
-            road = RoadPreview(observation.frame)
-            if road.confidence < _PREVIEW_CONFIDENCE:
-                self.ceiling = max(speed, _LOW_CONFIDENCE_BOOST_CAP_MPS)
-            else:
-                self.ceiling = road.curvature_ceiling(observation.speed_mps, a_lat=12.0, decel=5.0,
-                                                      conf_thresh=_PREVIEW_CONFIDENCE, pd_gain=0.1,
-                                                      speed_cap=speed_cap)
-        boost = min(boost, max(0.0, self.ceiling - speed), self.previous_boost + _BOOST_RISE_PER_TICK_MPS)
+        braking_weight = min(1.0, max(0.0, 1.0 + (speed - observation.speed_mps) / _BRAKING_MARGIN_MPS))
+        requested = (_QUALIFYING_SPEED_MULTIPLIER - 1.0) * speed * min(1.0, speed) * braking_weight
+        boost = min(requested, max(0.0, ceiling - speed), self.previous_boost + _BOOST_RISE_PER_TICK_MPS)
         self.previous_boost = boost
-        return replace(action, target_speed_mps=speed + boost) if boost > 0.0 else action
+        return replace(action, steering_rad=steering, target_speed_mps=speed + boost)
 
 
 @dataclass(frozen=True)
@@ -296,7 +281,7 @@ class Driver:
         self.inference: _StudentInference | None = None
         self._default_controller = controller
         self.controller = Controller(controller)
-        self._qualifying_speed = _QualifyingSpeed()
+        self._qualifying_preset = _QualifyingPreset()
 
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
@@ -308,7 +293,7 @@ class Driver:
         _limit_blas_threads()
         self.inference = _StudentInference(self.arch)
         self.controller = Controller(saved_ctrl if saved_ctrl is not None else self._default_controller)
-        self._qualifying_speed = _QualifyingSpeed()
+        self._qualifying_preset = _QualifyingPreset()
 
     def drive(self, observation: Observation) -> Action:
         if self.weights is None or self.inference is None:
@@ -318,5 +303,5 @@ class Driver:
         speed = float(raw[1]) * SPEED_SCALE
         action = self.controller.action(observation, steering, speed, self.speed_cap)
         if observation.phase != "race":
-            return self._qualifying_speed.apply(observation, action, self.speed_cap)
+            return self._qualifying_preset.apply(observation, action, self.speed_cap)
         return action

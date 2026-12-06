@@ -90,6 +90,9 @@ def _preview_speed(frame, current_speed, speed_cap, cfg):
 class Controller:
     def __init__(self, config: ControllerConfig) -> None:
         self.config = config
+        self.reset()
+
+    def reset(self) -> None:
         self.previous: Action | None = None
         self.previous_key: tuple[str, int] | None = None
 

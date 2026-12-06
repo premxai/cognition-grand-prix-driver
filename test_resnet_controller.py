@@ -1,6 +1,6 @@
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -46,10 +46,39 @@ class ResNetControllerTest(unittest.TestCase):
     def test_official_worker_passes_config_only_to_resnet(self):
         config = ControllerConfig(speed_scale=1.1)
         with (patch.object(Path, "is_file", lambda path: path.name == CHECKPOINT),
-              patch.object(Driver, "load")):
+              patch.object(Driver, "load"), patch.object(Worker, "_warmup_vision")):
             for worker, expected in ((Worker(), TUNED_CONTROLLER), (Worker(config), config)):
                 worker.load(Path("weights"))
                 self.assertIs(worker.policy.controller_config, expected)
+
+    def test_worker_warms_the_race_path_and_resets_driving_state(self):
+        def load(driver, _weights):
+            driver.speed_cap = 8.0
+            driver.controller = Controller(driver.controller_config)
+            driver.inference = Mock()
+            driver.inference.predict.return_value = (0.0, 0.5)
+            driver.weights = {}
+
+        worker = Worker()
+        race_actions = []
+        drive = worker.drive
+
+        def record(observation):
+            action = drive(observation)
+            race_actions.append((observation.tick, action, worker._opponent_guard.side))
+            return action
+
+        with (patch.object(Path, "is_file", lambda path: path.name == CHECKPOINT),
+              patch.object(Driver, "load", load), patch.object(worker, "drive", side_effect=record)):
+            worker.load(Path("weights"))
+
+        self.assertEqual([tick for tick, _, _ in race_actions], [0, 1, 2])
+        self.assertTrue(all(action.pit_request and side for _, action, side in race_actions))
+        self.assertEqual(worker.policy.inference.predict.call_count, 3)
+        self.assertIsNone(worker.policy.controller.previous)
+        self.assertIsNone(worker.policy.controller.previous_key)
+        self.assertEqual(worker._opponent_guard.side, 0)
+        self.assertFalse(worker._recent_track_speeds)
 
     def test_default_controller_is_passthrough(self):
         controller = Controller(ControllerConfig())

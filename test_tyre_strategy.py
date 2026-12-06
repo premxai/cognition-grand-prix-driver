@@ -1,14 +1,15 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from driver import drive
+from driver import Drive, drive
 from participants.tyre_strategy import (
     choose_pit_compound,
     choose_starting_tyre,
     recommend_pit_action,
 )
-from simulation.grand_prix.policy import CarState, Observation, RaceSituation
+from simulation.grand_prix.policy import Action, CarState, Observation, RaceSituation
 
 
 class TyreStrategyTest(unittest.TestCase):
@@ -37,7 +38,49 @@ class TyreStrategyTest(unittest.TestCase):
         self.assertIn(choose_starting_tyre(high_deg_race), ("medium", "hard"))
         self.assertNotEqual(choose_starting_tyre(low_deg_race), "hard")
         self.assertNotEqual(choose_starting_tyre(high_deg_race), "soft")
-        self.assertEqual(drive.choose_starting_tyre(high_deg_race), choose_starting_tyre(high_deg_race))
+        self.assertEqual(drive.choose_starting_tyre(high_deg_race), "soft")
+
+    def test_worker_lap_two_tyre_plan_and_unavailable_compounds(self):
+        for degradation, available, expected_start, expected_stop in (
+            (0.85, ("soft", "medium", "hard"), "soft", "medium"),
+            (1.0, ("soft", "medium", "hard"), "soft", "medium"),
+            (1.25, ("soft", "medium", "hard"), "soft", "hard"),
+            (1.0, ("soft", "hard"), "soft", "hard"),
+            (1.25, ("soft", "medium"), "soft", "medium"),
+            (1.0, ("medium", "hard"), "medium", "hard"),
+        ):
+            with self.subTest(degradation=degradation, available=available):
+                worker = Drive()
+                start = worker.choose_starting_tyre({
+                    "track_length_m": 345.319,
+                    "track_degradation": degradation,
+                    "available_compounds": available,
+                })
+                self.assertEqual(start, expected_start)
+                frame = np.zeros((16, 16, 3), dtype=np.uint8)
+                base_action = Action(0.03, 4.0)
+                with patch.object(worker, "_drive", return_value=base_action):
+                    for tick, lap, open_window, expected in (
+                        (0, 1, False, base_action),
+                        (1, 2, False, base_action),
+                        (2, 2, True, Action(0.03, 4.0, pit_request=True, pit_compound=expected_stop)),
+                    ):
+                        situation = RaceSituation(
+                            1, lap, 10, None, None, 1.0, open_window, "none", False, False,
+                            tyre_compound=start, compounds_used=(start,), track_degradation=degradation,
+                        )
+                        self.assertEqual(worker.drive(Observation(frame, 4.0, tick, "race",
+                                                                  situation=situation)), expected)
+
+    def test_worker_start_falls_back_when_lap_two_is_outside_window(self):
+        for pit_window in ((4, 9), (2, 1)):
+            with self.subTest(pit_window=pit_window):
+                info = {
+                    "track_length_m": 4300.0,
+                    "pit_window_start_lap": pit_window[0],
+                    "pit_window_end_lap": pit_window[1],
+                }
+                self.assertEqual(Drive().choose_starting_tyre(info), choose_starting_tyre(info))
 
     def test_pit_compound_satisfies_two_compound_rule(self):
         next_compound = choose_pit_compound(

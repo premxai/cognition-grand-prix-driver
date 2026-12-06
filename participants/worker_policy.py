@@ -29,7 +29,7 @@ from .vision_resnet_policy import (
 
 
 class Driver:
-    _planned_pit_lap: int | None = None
+    _planned_pit_lap: int | None = 2
 
     def __init__(self, vision_controller: ControllerConfig = TUNED_CONTROLLER) -> None:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)
@@ -95,7 +95,11 @@ class Driver:
         for tick in range(3):
             self.drive(Observation(frame, 4.0, tick, "race", situation=situation, opponents=(leader,),
                                    car_state=car_state, previous_frame=frame if tick else None))
-        self.policy.controller.reset()
+        if isinstance(self.policy, FastStudentDriver):
+            self.drive(Observation(frame, 0.0, 0, "practice"))
+            self.policy.reset()
+        else:
+            self.policy.controller.reset()
         self._opponent_guard = OpponentGuard()
         self._recent_track_speeds.clear()
 

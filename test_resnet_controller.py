@@ -51,6 +51,18 @@ class ResNetControllerTest(unittest.TestCase):
                 worker.load(Path("weights"))
                 self.assertIs(worker.policy.controller_config, expected)
 
+    def test_straight_boost_requires_road_steering_and_learned_speed_to_agree(self):
+        controller = Controller(ControllerConfig(straight_speed_boost=0.9))
+        with patch("participants.vision_resnet_policy._preview_speed",
+                   side_effect=[8.0, 6.7, 8.0, 8.0, None, 8.0]):
+            action = lambda steer=0.0, speed=6.8: controller.action(self.observation(6), steer, speed, 8)
+            self.assertAlmostEqual(action().target_speed_mps, 7.7)
+            self.assertEqual(action().target_speed_mps, 6.8)
+            self.assertEqual(action(steer=0.12).target_speed_mps, 6.8)
+            self.assertEqual(action(speed=5.5).target_speed_mps, 5.5)
+            self.assertEqual(action().target_speed_mps, 6.8)
+            self.assertEqual(action(speed=7.9).target_speed_mps, 8.0)
+
     def test_max_pool_matches_padded_3x3_stride_2_reference(self):
         inference = _Inference()
         rng = np.random.default_rng(42)

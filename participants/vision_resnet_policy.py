@@ -46,6 +46,7 @@ class ControllerConfig:
     brake_mps2: float = 4.5
     lateral_mps2: float = 6.0
     side_ray_weight: float = 0.6
+    straight_speed_boost: float = 0.0
 
 
 TUNED_CONTROLLER = ControllerConfig(
@@ -59,6 +60,7 @@ TUNED_CONTROLLER = ControllerConfig(
     brake_mps2=3.0,
     lateral_mps2=7.995461884930644,
     side_ray_weight=0.5034042737013406,
+    straight_speed_boost=0.9,
 )
 
 
@@ -102,10 +104,16 @@ class Controller:
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
         steering = max(-STEER_SCALE, min(STEER_SCALE, steering * gain))
         speed *= cfg.speed_scale
-        if cfg.preview_weight:
+        if cfg.preview_weight or cfg.straight_speed_boost:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:
                 speed += cfg.preview_weight * (preview - speed)
+                if cfg.straight_speed_boost:
+                    clear_road = min(1.0, max(0.0, (preview - 7.0) / 0.8))
+                    learned_confidence = min(1.0, max(0.0, (speed - 5.7) / 1.0))
+                    straight_steering = min(1.0, max(0.0, (0.10 - abs(steering)) / 0.06))
+                    boost = cfg.straight_speed_boost * clear_road * learned_confidence * straight_steering
+                    speed += min(boost, max(0.0, preview - speed))
         if observation.car_state is not None:
             speed *= 1.0 - cfg.strike_derate * min(2, observation.car_state.track_limit_strikes)
         speed = min(speed_cap, max(0.5, speed))

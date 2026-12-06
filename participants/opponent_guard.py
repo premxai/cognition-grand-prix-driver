@@ -155,12 +155,12 @@ class OpponentGuard:
                 traffic_speed = max(ego_speed - car.track_closing_speed_mps for car, _ in nearby)
                 speed = max(speed, min(7.0, curve_speed, traffic_speed + 2.8))
 
-        # Early brake for spun/reversed/oncoming rivals ahead.
+        # Early brake for spun/reversed/oncoming rivals directly blocking our path.
         for car in hazards:
             gap = min(car.longitudinal_m, max(0.0, car.track_gap_m)) - (_CAR_LENGTH_M + car.length_m) / 2
             closing = max(0.0, car.track_closing_speed_mps)
             cap_distance = 0.70 + 0.18 * ego_speed + closing ** 2 / 6.5
-            if gap <= cap_distance and abs(car.lateral_m) < _clearance(car) + 0.35:
+            if gap <= cap_distance and abs(car.lateral_m) < _clearance(car):
                 if gap <= 0.60:
                     speed = 0.0
                 else:

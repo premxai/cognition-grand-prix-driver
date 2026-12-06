@@ -125,6 +125,7 @@ class Controller:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:
                 speed += cfg.preview_weight * (preview - speed)
+        speed = min(speed_cap, max(0.5, speed))
 
         is_race = observation.phase == "race"
         if is_race and observation.situation is not None:

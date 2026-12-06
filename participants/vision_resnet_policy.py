@@ -17,6 +17,7 @@ HEIGHT, WIDTH = 64, 96
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 STEER_SCALE, SPEED_SCALE = 0.4, 8.0
+STRAIGHT_STEERING_RAD = 0.08
 PROJ_CHANNELS = 64
 SPATIAL_H, SPATIAL_W = 4, 6
 FEATURES = SPATIAL_H * SPATIAL_W * PROJ_CHANNELS + 2
@@ -88,8 +89,9 @@ def _preview_speed(frame, current_speed, speed_cap, cfg):
 
 
 class Controller:
-    def __init__(self, config: ControllerConfig) -> None:
+    def __init__(self, config: ControllerConfig, *, straight_speed_gain: float = 0.0) -> None:
         self.config = config
+        self.straight_speed_gain = straight_speed_gain
         self.reset()
 
     def reset(self) -> None:
@@ -102,6 +104,9 @@ class Controller:
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
         steering = max(-STEER_SCALE, min(STEER_SCALE, steering * gain))
         speed *= cfg.speed_scale
+        if self.straight_speed_gain:
+            straight_weight = max(0.0, 1.0 - abs(steering) / STRAIGHT_STEERING_RAD)
+            speed *= 1.0 + self.straight_speed_gain * straight_weight
         if cfg.preview_weight:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:

@@ -26,6 +26,23 @@ modules not in the template; use the code as an implementation reference,
 not as a command to run from this checkout. For a runnable dataset-only
 baseline, see [Train for Grand Prix v1](TRAINING.md#train-for-grand-prix-v1).
 
+## Refit the fast student's speed for lighting shifts
+
+Use clean RGB training shards (`frames` and measured `speeds` in m/s), keeping
+evaluation circuits out of the fit:
+
+```sh
+python -m participants.fast_student_lighting \
+  --checkpoint baseline/fast-student.weights.npz \
+  --data training/*.npz --output-dir lighting-candidate
+```
+
+The clean student's speed is the target for brightness, contrast, RGB-tint,
+and gamma variants of the same frame. The fit regularizes toward the original
+speed output and leaves the encoder, steering readout, and controller unchanged.
+Benchmark the exported checkpoint with fixed camera seeds and both clean and
+altered frames, then compare track limits and lap times before using it.
+
 ## Package and compare in portal practice
 
 Expose the student as `Drive` in your source repository's `driver.py` and

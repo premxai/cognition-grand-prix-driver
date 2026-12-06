@@ -10,6 +10,7 @@ from .cv_planner import _centerline
 
 
 CHECKPOINT_NAME = "rookie.weights.npz"
+VISION_CHECKPOINT_NAME = "rookie-vision.weights.pt"
 _MIN_VISIBLE_ROAD_SPEED = 1.0
 _NEAR = np.arange(1.0, 2.01, 0.25)
 _AHEAD = np.arange(1.0, 10.01, 1.0)
@@ -99,10 +100,16 @@ class Driver:
         self.policy = Policy.load(weights_dir / CHECKPOINT_NAME)
 
     def drive(self, observation: Observation) -> Action:
-        features = camera_features(observation.frame, observation.speed_mps)
-        if features is None:
+        prediction = self.predict(observation)
+        if prediction is None:
             return Action(0.0, 0.0)
-        steering, speed = self.policy.predict(*features)
+        steering, speed = prediction
         straightness = max(0.0, 1.0 - abs(steering) / 0.15)
         acceleration_margin = max(0.0, min(1.0, speed - 3.5))
         return Action(steering, speed + 1.5 * straightness * acceleration_margin)
+
+    def predict(self, observation: Observation) -> tuple[float, float] | None:
+        features = camera_features(observation.frame, observation.speed_mps)
+        if features is None:
+            return None
+        return self.policy.predict(*features)

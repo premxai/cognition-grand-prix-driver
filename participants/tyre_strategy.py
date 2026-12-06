@@ -64,7 +64,7 @@ def _stint_score(
     return total
 
 
-def choose_starting_tyre(race_info: Mapping[str, object]) -> str:
+def choose_starting_tyre(race_info: Mapping[str, object], *, planned_pit_lap: int | None = None) -> str:
     """Select the starting dry compound ('soft', 'medium', or 'hard') for a race."""
     available = tuple(race_info.get("available_compounds") or COMPOUNDS)
     specs = race_info.get("compounds") or DEFAULT_COMPOUND_SPECS
@@ -74,6 +74,10 @@ def choose_starting_tyre(race_info: Mapping[str, object]) -> str:
     pit_start = max(1, int(race_info.get("pit_window_start_lap", 2)))
     pit_end = min(total_laps - 1, int(race_info.get("pit_window_end_lap", max(2, total_laps - 1))))
     require_two = bool(race_info.get("mandatory_two_compounds", True))
+    if (planned_pit_lap == pit_start == 2 and pit_start <= pit_end
+            and race_info.get("mandatory_pit", True) and "soft" in available
+            and ("medium" in available or "hard" in available)):
+        return "soft"
 
     best_score = float("-inf")
     best_first = "medium"
@@ -122,7 +126,9 @@ def choose_pit_compound(
     return best
 
 
-def recommend_pit_action(observation, *, track_length_m: float = 400.0) -> tuple[bool, str | None]:
+def recommend_pit_action(
+    observation, *, track_length_m: float = 400.0, planned_pit_lap: int | None = None,
+) -> tuple[bool, str | None]:
     """Return (pit_request, pit_compound) from the live RaceSituation."""
     situation = getattr(observation, "situation", None)
     if situation is None or not situation.pit_window_open or situation.pit_requested:
@@ -144,6 +150,11 @@ def recommend_pit_action(observation, *, track_length_m: float = 400.0) -> tuple
     should_pit = must_serve or (wear >= spec["cliff_wear"] + 0.05 and remaining >= 2)
     if not should_pit:
         return False, None
+    if must_serve and planned_pit_lap == situation.lap == 2 and compound == "soft":
+        preferred = ("hard", "medium") if track_deg > 1.0 else ("medium", "hard")
+        for candidate in preferred:
+            if candidate not in used:
+                return True, candidate
 
     next_compound = choose_pit_compound(
         current_compound=compound,

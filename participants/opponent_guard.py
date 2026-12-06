@@ -7,7 +7,7 @@ import numpy as np
 
 from simulation.grand_prix.policy import Action, Observation, OpponentReading
 
-from .cv_planner import _centerline, _ground_pixels, _LATERAL
+from .cv_planner import _centerline, _ground_pixels, _LATERAL, _road_mask, _tick_preview
 
 
 _CAR_LENGTH_M = 0.58
@@ -35,12 +35,16 @@ def _passing_steering(observation: Observation, side: int, x: np.ndarray, center
     lane_center = np.median(np.stack((center[samples_at - 1], center[samples_at], center[samples_at + 1])), axis=0)
     route = lane_center[:, None] + side * _PASS_OFFSET_M + np.array([-0.17, 0.0, 0.17])
     cols = np.searchsorted(_LATERAL, route).clip(0, len(_LATERAL) - 1)
-    rows, ground_cols, visible = _ground_pixels(*frame.shape[:2])
+    preview = _tick_preview.get()
+    if preview is not None and preview.frame is frame:
+        rows, ground_cols, visible = preview.ground_pixels
+        profile = preview.profile
+    else:
+        rows, ground_cols, visible = _ground_pixels(*frame.shape[:2])
+        profile = None
     samples_at = samples_at[:, None]
-    samples = frame[rows[samples_at], ground_cols[samples_at, cols]].astype(np.int16)
-    red, green, blue = samples.transpose(2, 0, 1)
-    road = (visible[samples_at, cols] & (np.abs(red - green) <= 23)
-            & (np.abs(blue - green) <= 26) & (green >= 14) & (green <= 245))
+    samples = frame[rows[samples_at], ground_cols[samples_at, cols]]
+    road = visible[samples_at, cols] & _road_mask(samples, profile)
     if np.count_nonzero(road.all(axis=1)) < (len(road) + 1) // 2:
         return None
     forward = min(x[-1], 1.0 + 0.20 * observation.speed_mps)
@@ -49,6 +53,8 @@ def _passing_steering(observation: Observation, side: int, x: np.ndarray, center
 
 
 class OpponentGuard:
+    pass_speed_limit = 5.3
+
     def __init__(self) -> None:
         self.side = 0
 
@@ -72,7 +78,9 @@ class OpponentGuard:
         if not any(abs(offset) < 1.1 for _, offset in nearby):
             self.side = 0
         if self.side or blockers:
-            x, center = _centerline(observation.frame)
+            preview = _tick_preview.get()
+            x, center = (preview.centerline if preview is not None and preview.frame is observation.frame
+                         else _centerline(observation.frame))
             if self.side:
                 sides = (self.side,)
             else:
@@ -97,7 +105,7 @@ class OpponentGuard:
             # Use a bounded pass pace only after radar confirms lateral clearance.
             curve_speed = math.sqrt(3.5 * _WHEELBASE_M / max(0.01, abs(math.tan(steering))))
             traffic_speed = max(ego_speed - car.track_closing_speed_mps for car, _ in nearby)
-            speed = max(speed, min(5.3, curve_speed, traffic_speed + 2.1))
+            speed = max(speed, min(self.pass_speed_limit, curve_speed, traffic_speed + 2.1))
 
         for car, offset in blockers:
             gap = min(car.longitudinal_m, car.track_gap_m) - (_CAR_LENGTH_M + car.length_m) / 2

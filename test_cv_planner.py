@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from participants.cv_planner import _centerline, _DISTANCES, _LATERAL
+from participants.cv_planner import RoadPreview, _centerline, _DISTANCES, _LATERAL
 
 
 class CenterlineTest(unittest.TestCase):
@@ -26,3 +26,28 @@ class CenterlineTest(unittest.TestCase):
     def test_no_visible_road(self):
         forward, lateral = _centerline(np.zeros((240, 320, 3), dtype=np.uint8))
         self.assertEqual((len(forward), len(lateral)), (0, 0))
+
+    def test_preview_camera_intrinsics_by_resolution(self):
+        with patch("participants.cv_planner._ground_pixels") as ground_pixels:
+            for shape, calibration in (((240, 320), (102.7, 7.88, 0.216)), ((120, 160), ())):
+                RoadPreview(np.zeros((*shape, 3), dtype=np.uint8)).ground_pixels
+                ground_pixels.assert_called_with(*shape, *calibration)
+
+    def test_adaptive_preview_uses_nearby_tinted_tarmac(self):
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        frame[:, 90:230] = [105, 75, 110]
+        self.assertEqual(len(_centerline(frame)[0]), 0)
+        forward, lateral = RoadPreview(frame).centerline
+        self.assertGreater(len(forward), 20)
+        self.assertLess(np.max(np.abs(lateral)), 0.1)
+        frame[180:210, 150:170] = [100, 200, 50]
+        self.assertIsNone(RoadPreview(frame).profile)
+
+    def test_neutral_patch_keeps_normal_road_thresholds(self):
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        frame[:, 45:115] = [91, 80, 95]
+        frame[:, 45:65] = [70, 80, 73]
+        preview = RoadPreview(frame)
+        self.assertIsNone(preview.profile)
+        for normal, shared in zip(_centerline(frame), preview.centerline):
+            np.testing.assert_array_equal(normal, shared)

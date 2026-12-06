@@ -11,7 +11,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from simulation.grand_prix.policy import Action, Observation
 
-from .cv_planner import _centerline
+from .cv_planner import _centerline, _tick_preview
 
 HEIGHT, WIDTH = 64, 96
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -67,7 +67,8 @@ _RAY_SLOPES = np.array([0.0, -0.12, 0.12])
 
 
 def _preview_speed(frame, current_speed, speed_cap, cfg):
-    forward, lateral = _centerline(frame)
+    preview = _tick_preview.get()
+    forward, lateral = preview.centerline if preview is not None and preview.frame is frame else _centerline(frame)
     if len(forward) < 5:
         return None
     clear = np.abs(lateral[:, None] - forward[:, None] * _RAY_SLOPES) < 0.75

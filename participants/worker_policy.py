@@ -7,6 +7,11 @@ import numpy as np
 
 from simulation.grand_prix.policy import Action, CarState, Observation, OpponentReading, RaceSituation
 
+from .bev_policy import (
+    BEV_CONTROLLER,
+    CHECKPOINT as BEV_CHECKPOINT,
+    Driver as BevDriver,
+)
 from .config import TARGET_SPEED_MPS
 from .gpu_policy import CHECKPOINT as GRAND_PRIX_CHECKPOINT, Driver as GrandPrixDriver
 from .model import make_policy
@@ -40,6 +45,12 @@ class Driver:
         if weights_dir is None:
             raise ValueError("Supply a directory containing a starter checkpoint")
         self._opponent_guard = OpponentGuard()
+        bev_weights = weights_dir / BEV_CHECKPOINT
+        if bev_weights.is_file():
+            self.policy = BevDriver(BEV_CONTROLLER)
+            self.policy.load(weights_dir)
+            self._warmup_vision()
+            return
         vision_resnet_weights = weights_dir / VISION_RESNET_CHECKPOINT
         if vision_resnet_weights.is_file():
             self.policy = VisionResNetDriver(self._vision_controller)
@@ -97,7 +108,7 @@ class Driver:
         return action
 
     def _drive(self, observation: Observation) -> Action:
-        if isinstance(self.policy, (GrandPrixDriver, VisionResNetDriver, RookieDriver)):
+        if isinstance(self.policy, (BevDriver, GrandPrixDriver, VisionResNetDriver, RookieDriver)):
             return self.policy.drive(observation)
         if isinstance(self.policy, TrackPolicy):
             steer, speed = self.policy.act(observation.frame)

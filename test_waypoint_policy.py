@@ -71,3 +71,13 @@ def test_ceiling_never_raises_ppo_speed_and_rate_limits_braking(tmp_path, monkey
     assert action.target_speed_mps == pytest.approx(8.0 - 4.0 * 0.05)
     action = driver.drive(Observation(frame, 6.0, 5, "practice"))
     assert action.target_speed_mps <= 2.0 + 1e-6
+
+
+def test_braking_limiter_starts_from_commanded_speed(tmp_path, monkeypatch):
+    _stage(tmp_path, monkeypatch, speed=0.25)
+    driver = WaypointDriver(WaypointConfig())
+    driver.load(tmp_path)
+    frame = np.zeros((240, 320, 3), np.uint8)
+    driver._last_target = (0, 8.0)
+    action = driver.drive(Observation(frame, 6.0, 1, "practice"))
+    assert driver._last_target == (1, action.target_speed_mps)

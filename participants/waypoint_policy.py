@@ -110,6 +110,12 @@ class WaypointDriver(BudgetedCompactGateDriver):
         super().load(weights_dir)
         self._last_target = None
 
+    def drive(self, observation: Observation) -> Action:
+        action = super().drive(observation)
+        if self._last_target is not None and self._last_target[0] == observation.tick:
+            self._last_target = (observation.tick, action.target_speed_mps)
+        return action
+
     def _drive(self, observation: Observation) -> Action:
         action = super()._drive(observation)
         cfg = self.waypoint

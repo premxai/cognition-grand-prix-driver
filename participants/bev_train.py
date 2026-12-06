@@ -89,7 +89,7 @@ class BevDrivingNet(nn.Module):
             nn.Linear(HIDDEN2, 2),
         )
 
-        if aux_mask:
+        if aux_mask and mode not in ("learned_mask", "pure_mask"):
             self.aux_dec = nn.Sequential(
                 nn.Conv2d(c1 + c2, 32, kernel_size=3, padding=1, bias=False),
                 nn.BatchNorm2d(32),

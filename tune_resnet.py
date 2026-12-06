@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
+from hashlib import sha256
 from itertools import product
 import json
 from multiprocessing import get_context
@@ -161,6 +162,7 @@ def evaluate(pool, weights_dir, controllers, scenarios, long_run=False):
 
 
 def search(weights_dir, output, seed, jobs, population, generations, finalists, vet_only=False):
+    checkpoint_sha256 = sha256((weights_dir / CHECKPOINT).read_bytes()).hexdigest()
     baseline_cfg = ControllerConfig()
     baseline_point = (np.asarray([getattr(baseline_cfg, name) for name in BOUNDS]) - LOW) / (HIGH - LOW)
     center, spread = baseline_point.copy(), np.full(len(BOUNDS), 0.26)
@@ -168,9 +170,13 @@ def search(weights_dir, output, seed, jobs, population, generations, finalists, 
     scenarios = tuple(product(TRAIN_TRACKS, TRAIN_SEEDS))
     report = {"seed": seed, "population": population, "generations": generations, "bounds": BOUNDS,
               "tracks": TRAIN_TRACKS, "seeds": TRAIN_SEEDS, "max_strikes": MAX_STRIKES,
+              "checkpoint_sha256": checkpoint_sha256,
               "baseline": None, "best": None, "history": [], "race_checks": []}
     if vet_only:
         report = json.loads(output.read_text())
+        if report.get("checkpoint_sha256") != checkpoint_sha256:
+            raise ValueError("Vetting report has a missing or mismatched checkpoint digest; "
+                             "rerun the search without --vet-only for these weights")
     with ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn")) as pool:
         for generation in range(0 if vet_only else generations):
             points = np.clip(rng.normal(center, spread, size=(population, len(center))), 0, 1)

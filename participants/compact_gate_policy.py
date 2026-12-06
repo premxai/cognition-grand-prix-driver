@@ -1,6 +1,7 @@
 """Pinned NumPy-only compact gate PPO candidate."""
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from dataclasses import replace
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
@@ -10,11 +11,12 @@ from time import monotonic
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
-from simulation.grand_prix.policy import Observation
+from simulation.grand_prix.policy import Action, Observation
 
-from .cv_planner import Driver as CVDriver
+from .cv_planner import Driver as CVDriver, RoadPreview, STOCK_CAMERA_SHAPE, _tick_preview
 from .opponent_guard import OpponentGuard
-from .vision_resnet_policy import Controller, Driver as VisionDriver, _limit_blas_threads
+from .vision_resnet_policy import Controller, ControllerConfig, Driver as VisionDriver
+from .vision_resnet_policy import TUNED_CONTROLLER, _limit_blas_threads
 from .worker_policy import Driver
 
 HEIGHT, WIDTH = 32, 48
@@ -23,6 +25,8 @@ CHECKPOINT = "compact-gate-ppo.weights.npz"
 WEIGHTS_REVISION = "7279de899c72beec39321c4cb441830d210dc34c"
 CHECKPOINT_SHA256 = "87fa441dedbea63c5baff80fccc467351b7fab198f7e42f55a7f082f1fc23516"
 INFERENCE_BUDGET_S = 0.015
+OUTPUT_SPEED_CAP = 8.0
+CONTROL_STEP_S = 0.05
 
 
 @lru_cache(maxsize=8)
@@ -109,6 +113,20 @@ class CompactGateDriver(Driver):
 
 class BudgetedCompactGateDriver(CompactGateDriver):
     _fallback = CVDriver()
+    _planned_pit_lap = 2
+
+    def __init__(self, vision_controller: ControllerConfig = TUNED_CONTROLLER, *,
+                 a_lat: float = 16.0, decel: float = 5.0, conf_thresh: float = 0.95,
+                 v_internal_cap: float = 8.8, pd_gain: float = 0.0,
+                 stock_v_internal_cap: float | None = 8.05) -> None:
+        super().__init__(replace(vision_controller, internal_speed_cap=v_internal_cap,
+                                 stock_internal_speed_cap=stock_v_internal_cap))
+        self._stock_calibrated = stock_v_internal_cap is not None
+        self.a_lat = a_lat
+        self.decel = decel
+        self.conf_thresh = conf_thresh
+        self.pd_gain = pd_gain
+        self._previous_output: tuple[str, int, float] | None = None
 
     def _make_inference(self, weights):
         self._fallback.drive(Observation(np.full((240, 320, 3), 80, dtype=np.uint8), 0.0, 0, "practice"))
@@ -119,3 +137,27 @@ class BudgetedCompactGateDriver(CompactGateDriver):
             return super()._drive(observation)
         except _InferenceUnavailable:
             return self._fallback.drive(observation)
+
+    def drive(self, observation: Observation) -> Action:
+        preview = RoadPreview(observation.frame)
+        token = _tick_preview.set(preview)
+        try:
+            action = super().drive(observation)
+        finally:
+            _tick_preview.reset(token)
+        ceiling = OUTPUT_SPEED_CAP
+        if not (self._stock_calibrated and observation.frame.shape[:2] == STOCK_CAMERA_SHAPE):
+            ceiling = preview.curvature_ceiling(
+                observation.speed_mps, a_lat=self.a_lat, decel=self.decel,
+                conf_thresh=self.conf_thresh, pd_gain=self.pd_gain, speed_cap=OUTPUT_SPEED_CAP,
+            )
+            previous = self._previous_output
+            reference_speed = min(OUTPUT_SPEED_CAP, observation.speed_mps)
+            if previous is not None and previous[:2] == (observation.phase, observation.tick - 1):
+                reference_speed = previous[2]
+            ceiling = max(ceiling, reference_speed - self.decel * CONTROL_STEP_S)
+        speed = min(action.target_speed_mps, ceiling)
+        self._previous_output = (observation.phase, observation.tick, speed)
+        if action.target_speed_mps > speed:
+            return replace(action, target_speed_mps=speed)
+        return action

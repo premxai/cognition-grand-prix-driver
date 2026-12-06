@@ -1,11 +1,12 @@
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import pytest
-from simulation.grand_prix.policy import Observation, RaceSituation
+from simulation.grand_prix.policy import Action, Observation, OpponentReading, RaceSituation
 
 from driver import Drive
 from participants import compact_gate_policy
@@ -84,3 +85,81 @@ def test_fallback_preserves_pit_and_discards_late_prediction(monkeypatch):
     assert fresh.steering_rad == pytest.approx(0.2)
     assert fresh.target_speed_mps == 4.0
     assert seen[-1] == (5.0, 200)
+
+
+def test_overshoot_reaches_output_cap_without_capping_internal_state():
+    ctrl = ControllerConfig(rise_smoothing=0.5)
+    normal = Drive(ctrl, v_internal_cap=8.0)
+    overshoot = Drive(ctrl, v_internal_cap=9.2)
+    frame = np.full((240, 320, 3), 80, dtype=np.uint8)
+    for driver in (normal, overshoot):
+        driver.policy = VisionDriver()
+        driver.policy.controller = Controller(driver._vision_controller)
+        driver.policy.speed_cap = 8.0
+        driver.policy.weights = {}
+        driver.policy.inference = SimpleNamespace(predict=lambda f, speed, w: (0.0, speed / 8))
+        driver.drive(Observation(frame, 6.0, 0, "practice"))
+    obs = Observation(frame, 8.0, 1, "practice")
+    assert normal.drive(obs).target_speed_mps == 7.0
+    assert overshoot.drive(obs).target_speed_mps == 8.0
+    assert overshoot.policy.controller.previous.target_speed_mps > 8.0
+
+
+def test_final_output_keeps_opponent_braking_and_mandatory_pit(monkeypatch):
+    monkeypatch.setattr(compact_gate_policy.Driver, "_drive", lambda self, obs: Action(0.0, 8.8))
+    frame = np.full((240, 320, 3), 80, dtype=np.uint8)
+    situation = RaceSituation(1, 2, 10, None, None, 1.0, True, "approach", False, False,
+                              tyre_compound="soft", compounds_used=("soft",))
+    leader = OpponentReading(valid=True, range_m=1.6, longitudinal_m=1.6, track_gap_m=1.6,
+                             track_closing_speed_mps=2.0, length_m=0.58)
+    driver = Drive(v_internal_cap=8.8)
+    assert driver.choose_starting_tyre({"mandatory_pit": True}) == "soft"
+    action = driver.drive(Observation(frame, 4.0, 0, "race", situation=situation, opponents=(leader,)))
+    assert action.target_speed_mps == 2.0
+    assert action.pit_request and action.pit_compound == "medium"
+
+
+@pytest.mark.parametrize("lap", [2, 3])
+def test_pit_compound_respects_race_availability(monkeypatch, lap):
+    monkeypatch.setattr(compact_gate_policy.Driver, "_drive", lambda self, obs: Action(0.0, 4.0))
+    driver = Drive()
+    assert driver.choose_starting_tyre({
+        "available_compounds": ("soft", "hard"), "track_degradation": 1.0,
+    }) == "soft"
+    situation = RaceSituation(1, lap, 10, None, None, 1.0, True, "approach", False, False,
+                              tyre_compound="soft", compounds_used=("soft",), track_degradation=1.0)
+    frame = np.full((240, 320, 3), 80, dtype=np.uint8)
+    action = driver.drive(Observation(frame, 4.0, 0, "race", situation=situation))
+    assert action.pit_request and action.pit_compound == "hard"
+
+
+def test_curvature_braking_slews_without_raising_the_underlying_action(monkeypatch):
+    requested = iter((8.8, 8.8, 8.8, 3.0, 8.8))
+    ceilings = iter((8.0, 4.0, 4.0, 4.0, 4.0))
+    monkeypatch.setattr(compact_gate_policy.CompactGateDriver, "drive",
+                        lambda self, obs: Action(0.0, next(requested)))
+    monkeypatch.setattr(compact_gate_policy.RoadPreview, "curvature_ceiling",
+                        lambda self, *args, **kwargs: next(ceilings))
+    driver = Drive(decel=5.0)
+    frame = np.full((240, 320, 3), 80, dtype=np.uint8)
+    speeds = [driver.drive(Observation(frame, 7.0, tick, "practice")).target_speed_mps
+              for tick in (0, 1, 2, 3, 5)]
+    assert speeds == [8.0, 7.75, 7.5, 3.0, 6.75]
+
+
+def test_stock_camera_uses_small_overshoot_without_the_hard_preview_ceiling(monkeypatch):
+    def unexpected_ceiling(self, *args, **kwargs):
+        pytest.fail("stock camera should retain the base soft preview")
+
+    monkeypatch.setattr(compact_gate_policy.RoadPreview, "curvature_ceiling", unexpected_ceiling)
+    driver = Drive(ControllerConfig(), v_internal_cap=9.2)
+    driver.policy = VisionDriver()
+    driver.policy.controller = Controller(driver._vision_controller)
+    driver.policy.speed_cap = 8.0
+    driver.policy.weights = {}
+    driver.policy.inference = SimpleNamespace(predict=lambda f, speed, w: (0.0, speed / 8))
+    frame = np.full((120, 160, 3), 80, dtype=np.uint8)
+    assert driver.drive(Observation(frame, 8.0, 0, "practice")).target_speed_mps == 8.0
+    assert driver.policy.controller.previous.target_speed_mps == pytest.approx(8.05)
+    braking = driver.drive(Observation(frame, 6.0, 1, "practice"))
+    assert braking.target_speed_mps < 6.1

@@ -11,7 +11,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from simulation.grand_prix.policy import Action, Observation
 
-from .cv_planner import _centerline
+from .cv_planner import STOCK_CAMERA_SHAPE, _centerline, _tick_preview
 
 HEIGHT, WIDTH = 64, 96
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -46,6 +46,8 @@ class ControllerConfig:
     brake_mps2: float = 4.5
     lateral_mps2: float = 6.0
     side_ray_weight: float = 0.6
+    internal_speed_cap: float | None = None
+    stock_internal_speed_cap: float | None = None
 
 
 TUNED_CONTROLLER = ControllerConfig(
@@ -66,7 +68,8 @@ _RAY_SLOPES = np.array([0.0, -0.12, 0.12])
 
 
 def _preview_speed(frame, current_speed, speed_cap, cfg):
-    forward, lateral = _centerline(frame)
+    preview = _tick_preview.get()
+    forward, lateral = preview.centerline if preview is not None and preview.frame is frame else _centerline(frame)
     if len(forward) < 5:
         return None
     clear = np.abs(lateral[:, None] - forward[:, None] * _RAY_SLOPES) < 0.75
@@ -102,13 +105,18 @@ class Controller:
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
         steering = max(-STEER_SCALE, min(STEER_SCALE, steering * gain))
         speed *= cfg.speed_scale
+        internal_cap = cfg.internal_speed_cap or speed_cap
+        if cfg.stock_internal_speed_cap is not None and observation.frame.shape[:2] == STOCK_CAMERA_SHAPE:
+            internal_cap = cfg.stock_internal_speed_cap
+        if internal_cap > speed_cap:
+            speed *= internal_cap / speed_cap
         if cfg.preview_weight:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:
                 speed += cfg.preview_weight * (preview - speed)
         if observation.car_state is not None:
             speed *= 1.0 - cfg.strike_derate * min(2, observation.car_state.track_limit_strikes)
-        speed = min(speed_cap, max(0.5, speed))
+        speed = min(internal_cap, max(0.5, speed))
         if self.previous is not None and self.previous_key == (observation.phase, observation.tick - 1):
             smoothing = cfg.steering_smoothing * speed_fraction
             steering += smoothing * (self.previous.steering_rad - steering)

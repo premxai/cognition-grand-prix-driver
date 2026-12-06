@@ -1,6 +1,6 @@
 """Pinned NumPy-only compact gate PPO candidate."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO

@@ -55,6 +55,15 @@ class OpponentGuardTest(unittest.TestCase):
                                    relative_heading_rad=math.pi / 2, length_m=0.58, width_m=0.31)
         self.assertEqual(self.drive(crossing).target_speed_mps, 0)
 
+    def test_can_creep_past_an_angled_stopped_car_on_clear_road(self):
+        self.frame = np.full((120, 160, 3), 75, dtype=np.uint8)
+        stopped = OpponentReading(valid=True, range_m=0.85, longitudinal_m=0.85, track_gap_m=0.85,
+                                  relative_heading_rad=math.pi / 3, length_m=0.58, width_m=0.31)
+        action = self.drive(stopped, speed=0.0, action=Action(0.0, 5.0))
+        self.assertNotEqual(action.steering_rad, 0)
+        self.assertGreater(action.target_speed_mps, 0)
+        self.assertLessEqual(action.target_speed_mps, 0.6)
+
     def test_does_not_steer_into_the_occupied_lane_on_a_bend(self):
         x = np.arange(1.0, 3.0, 0.25)
         center = 0.35 * x

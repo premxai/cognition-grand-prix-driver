@@ -14,6 +14,8 @@ _CAR_LENGTH_M = 0.58
 _CAR_WIDTH_M = 0.31
 _WHEELBASE_M = 0.33
 _PASS_OFFSET_M = 0.58
+_CREEP_PASS_OFFSET_M = 0.65
+_CREEP_SPEED_MPS = 0.6
 _PASS_RANGE_M = 4.8
 _REJOIN_GAP_M = 1.3
 
@@ -44,13 +46,13 @@ def _blocks_lane(car: OpponentReading, offset: float, ego_speed: float) -> bool:
     return abs(car.lateral_m) < _footprint_clearance(car)
 
 
-def _passing_steering(observation: Observation, side: int, x: np.ndarray, center: np.ndarray) -> float | None:
+def _passing_steering(observation: Observation, offset: float, x: np.ndarray, center: np.ndarray) -> float | None:
     if len(x) < 6:
         return None
     frame = observation.frame
     samples_at = np.arange(1, min(len(x) - 1, 8))
     lane_center = np.median(np.stack((center[samples_at - 1], center[samples_at], center[samples_at + 1])), axis=0)
-    route = lane_center[:, None] + side * _PASS_OFFSET_M + np.array([-0.17, 0.0, 0.17])
+    route = lane_center[:, None] + offset + np.array([-0.17, 0.0, 0.17])
     cols = np.searchsorted(_LATERAL, route).clip(0, len(_LATERAL) - 1)
     rows, ground_cols, visible = _ground_pixels(*frame.shape[:2])
     samples_at = samples_at[:, None]
@@ -61,7 +63,7 @@ def _passing_steering(observation: Observation, side: int, x: np.ndarray, center
     if np.count_nonzero(road.all(axis=1)) < (len(road) + 1) // 2:
         return None
     forward = min(x[-1], 1.0 + 0.20 * observation.speed_mps)
-    lateral = float(np.interp(forward, x[samples_at[:, 0]], lane_center)) + side * _PASS_OFFSET_M
+    lateral = float(np.interp(forward, x[samples_at[:, 0]], lane_center)) + offset
     return math.atan(2 * _WHEELBASE_M * lateral / (forward ** 2 + lateral ** 2))
 
 
@@ -95,17 +97,29 @@ class OpponentGuard:
                 leader, _ = min(blockers, key=lambda reading: reading[0].track_gap_m)
                 preferred = -1 if leader.lateral_m > 0.12 else 1
                 sides = (preferred, -preferred)
-            for side in sides:
-                if not len(center) or any(
-                    abs(car.lateral_m - (float(np.interp(car.longitudinal_m, x, center))
-                                         + side * _PASS_OFFSET_M)) < _footprint_clearance(car)
-                    for car, _ in nearby if car.track_gap_m > -0.85
-                ):
-                    continue
-                candidate = _passing_steering(observation, side, x, center)
-                if candidate is not None:
-                    steering, self.side = candidate, side
-                    passing = True
+            offsets = (_PASS_OFFSET_M,)
+            if ego_speed <= _CREEP_SPEED_MPS and any(
+                ego_speed - car.track_closing_speed_mps < 0.15 and abs(car.relative_heading_rad) >= 0.5
+                for car, _ in blockers
+            ):
+                offsets += (_CREEP_PASS_OFFSET_M,)
+            for offset in offsets:
+                for side in sides:
+                    route_offset = side * offset
+                    if not len(center) or any(
+                        abs(car.lateral_m - (float(np.interp(car.longitudinal_m, x, center))
+                                             + route_offset)) < _footprint_clearance(car)
+                        for car, _ in nearby if car.track_gap_m > -0.85
+                    ):
+                        continue
+                    candidate = _passing_steering(observation, route_offset, x, center)
+                    if candidate is not None:
+                        steering, self.side = candidate, side
+                        passing = True
+                        break
+                if passing:
+                    if offset == _CREEP_PASS_OFFSET_M:
+                        speed = min(speed, _CREEP_SPEED_MPS)
                     break
 
         if passing and not blockers:
@@ -123,7 +137,7 @@ class OpponentGuard:
                 lead_speed = max(0.0, ego_speed - car.track_closing_speed_mps)
                 cap = max(0.0, lead_speed - 2 * max(0.0, 0.23 - gap))
                 if passing and lead_speed < 0.15:
-                    cap = max(cap, min(0.6, 2 * max(0.0, gap - 0.15)))
+                    cap = max(cap, min(_CREEP_SPEED_MPS, 2 * max(0.0, gap - 0.15)))
                 speed = min(speed, cap)
 
         for car, _ in nearby:

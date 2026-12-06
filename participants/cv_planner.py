@@ -1,6 +1,7 @@
 """Camera geometry and speed planning for the official solo time trial."""
 
-from functools import lru_cache
+from contextvars import ContextVar
+from functools import cached_property, lru_cache
 import math
 
 import numpy as np
@@ -30,12 +31,61 @@ def _ground_pixels(height: int, width: int, hfov_deg=100, pitch_deg=8, camera_he
     return np.clip(rows.astype(int), 0, height - 1), np.clip(cols.astype(int), 0, width - 1), visible
 
 
-def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarray]:
-    rows, cols, visible = _ground_pixels(*frame.shape[:2], *calibration)
-    samples = frame[rows[:, None], cols].astype(np.int16)
+def _road_mask(samples: np.ndarray, profile=None) -> np.ndarray:
+    samples = samples.astype(np.int16)
     red, green, blue = samples.transpose(2, 0, 1)
-    road = visible & (np.abs(red - green) <= 23) & (np.abs(blue - green) <= 26)
-    road &= (green >= 14) & (green <= 245)
+    rg, bg = red - green, blue - green
+    road = (green >= 14) & (green <= 245)
+    stock = (np.abs(rg) <= 23) & (np.abs(bg) <= 26)
+    if profile is None:
+        return road & stock
+    rg_low, rg_high, bg_low, bg_high = profile
+    adapted = (rg >= rg_low) & (rg <= rg_high) & (bg >= bg_low) & (bg <= bg_high)
+    return road & (stock | adapted)
+
+
+class RoadPreview:
+    def __init__(self, frame: np.ndarray) -> None:
+        self.frame = frame
+
+    @cached_property
+    def ground_pixels(self):
+        calibration = (102.7, 7.88, 0.216) if self.frame.shape[:2] == (240, 320) else ()
+        return _ground_pixels(*self.frame.shape[:2], *calibration)
+
+    @cached_property
+    def profile(self):
+        h, w = self.frame.shape[:2]
+        if h < 40 or w < 40:
+            return None
+        patch = self.frame[3 * h // 4:7 * h // 8:4, 15 * w // 32:17 * w // 32:4].astype(np.int16)
+        green = patch[..., 1]
+        chroma = patch[..., (0, 2)] - green[..., None]
+        mean = chroma.mean(axis=(0, 1))
+        spread = chroma.std(axis=(0, 1))
+        if (np.all(np.abs(mean) + 2 * spread <= (23, 26))
+                or np.any(np.abs(mean) > 45) or np.any(spread > 12)
+                or not 20 <= green.mean() <= 170 or green.std() > 24):
+            return None
+        spread = np.clip(3 * spread, 14, 26)
+        return (math.ceil(mean[0] - spread[0]), math.floor(mean[0] + spread[0]),
+                math.ceil(mean[1] - spread[1]), math.floor(mean[1] + spread[1]))
+
+    @cached_property
+    def centerline(self):
+        return _centerline(self.frame, preview=self)
+
+
+_tick_preview: ContextVar[RoadPreview | None] = ContextVar("_tick_preview", default=None)
+
+
+def _centerline(frame: np.ndarray, calibration=(), *, preview=None) -> tuple[np.ndarray, np.ndarray]:
+    if preview is None:
+        rows, cols, visible = _ground_pixels(*frame.shape[:2], *calibration)
+    else:
+        rows, cols, visible = preview.ground_pixels
+    samples = frame[rows[:, None], cols]
+    road = visible & _road_mask(samples, None if preview is None else preview.profile)
 
     transitions = np.empty((road.shape[0], road.shape[1] + 1), dtype=bool)
     transitions[:, 0] = road[:, 0]
@@ -60,21 +110,28 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
     centers = []
     previous = 0.0
     start = 0
-    for strip, stop in enumerate(offsets):
+    lows, highs = lows.tolist(), highs.tolist()
+    for strip, stop in enumerate(offsets.tolist()):
         if stop == start:
             break
-        strip_lows, strip_highs = lows[start:stop], highs[start:stop]
+        index = start
+        gap = max(lows[index] - previous, previous - highs[index])
+        if stop > start + 1:
+            best = gap + 0.15 * abs((lows[index] + highs[index]) / 2 - previous)
+            for other in range(start + 1, stop):
+                other_gap = max(lows[other] - previous, previous - highs[other])
+                score = other_gap + 0.15 * abs((lows[other] + highs[other]) / 2 - previous)
+                if score < best:
+                    index, gap, best = other, other_gap, score
         start = stop
-        gap = np.maximum(strip_lows - previous, previous - strip_highs)
-        index = np.argmin(gap + 0.15 * np.abs((strip_lows + strip_highs) / 2 - previous))
-        if gap[index] > 0.4:
+        if gap > 0.4:
             break
-        low, high = strip_lows[index], strip_highs[index]
+        low, high = lows[index], highs[index]
         first, last = first_visible[strip], last_visible[strip]
         if low == first and high == last:
             minimum_center = high - _HALF_WIDTH
             maximum_center = low + _HALF_WIDTH
-            center = (np.clip(previous, minimum_center, maximum_center)
+            center = (min(max(previous, minimum_center), maximum_center)
                       if minimum_center <= maximum_center else previous)
         elif low == first:
             center = high - _HALF_WIDTH
@@ -107,7 +164,11 @@ class Driver:
     camera_calibration = ()
 
     def drive(self, observation: Observation) -> Action:
-        x, y = _centerline(observation.frame, self.camera_calibration)
+        preview = _tick_preview.get()
+        if preview is not None and preview.frame is observation.frame and not self.camera_calibration:
+            x, y = preview.centerline
+        else:
+            x, y = _centerline(observation.frame, self.camera_calibration)
         if not len(x):
             return Action(0.0, 0.0)
         lookahead = np.clip(0.90 + 0.16 * observation.speed_mps, 1.0, 1.75)

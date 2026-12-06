@@ -24,6 +24,8 @@ from .vision_resnet_policy import (
 
 
 class Driver:
+    _planned_pit_lap: int | None = None
+
     def __init__(self, vision_controller: ControllerConfig = TUNED_CONTROLLER) -> None:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)
         self._vision_controller = vision_controller
@@ -34,7 +36,7 @@ class Driver:
         chooser = getattr(self.policy, "choose_starting_tyre", None)
         if callable(chooser):
             return chooser(race_info)
-        return default_starting_tyre(race_info)
+        return default_starting_tyre(race_info, planned_pit_lap=self._planned_pit_lap)
 
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
@@ -89,7 +91,7 @@ class Driver:
         if action.pit_request:
             return action
         try:
-            pit, compound = recommend_pit_action(observation)
+            pit, compound = recommend_pit_action(observation, planned_pit_lap=self._planned_pit_lap)
         except (AttributeError, TypeError, ValueError):
             pit, compound = False, None
         if pit:

@@ -67,3 +67,16 @@ class OpponentGuardTest(unittest.TestCase):
         ):
             with self.subTest(car=car):
                 self.assertIs(self.drive(car), self.base_action)
+
+    def test_compact_pass_floor_raises_pace_only_after_clearance(self):
+        self.frame = np.full((240, 320, 3), 75, dtype=np.uint8)
+        leader = OpponentReading(valid=True, range_m=1.6, longitudinal_m=1.6, track_gap_m=1.6,
+                                 track_closing_speed_mps=1, length_m=0.58, width_m=0.31)
+        clear = OpponentReading(valid=True, range_m=1.8, longitudinal_m=1.6, lateral_m=-0.65,
+                                track_gap_m=1.6, track_closing_speed_mps=1, length_m=0.58, width_m=0.31)
+        with (patch.object(self.driver, "_drive", return_value=Action(0.0, 3.5)),
+              patch("participants.opponent_guard._passing_steering", return_value=0.01)):
+            observation = Observation(self.frame, 7.0, 0, "race", opponents=(leader,))
+            self.assertEqual(self.driver.drive(observation).target_speed_mps, 3.5)
+            observation = Observation(self.frame, 7.0, 1, "race", opponents=(clear,))
+            self.assertEqual(self.driver.drive(observation).target_speed_mps, 7.5)

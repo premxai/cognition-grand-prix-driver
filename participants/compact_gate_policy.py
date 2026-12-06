@@ -5,6 +5,7 @@ from dataclasses import replace
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
+from math import sqrt
 from pathlib import Path
 from time import monotonic
 
@@ -13,10 +14,10 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from simulation.grand_prix.policy import Action, Observation
 
-from .cv_planner import Driver as CVDriver
+from .cv_planner import Driver as CVDriver, RoadPreview, _tick_preview
 from .opponent_guard import OpponentGuard
 from .vision_resnet_policy import Controller, ControllerConfig, Driver as VisionDriver
-from .vision_resnet_policy import TUNED_CONTROLLER, _limit_blas_threads
+from .vision_resnet_policy import STRAIGHT_STEERING_RAD, TUNED_CONTROLLER, _limit_blas_threads
 from .worker_policy import Driver
 
 HEIGHT, WIDTH = 32, 48
@@ -116,6 +117,7 @@ class CompactGateDriver(Driver):
 
 class BudgetedCompactGateDriver(CompactGateDriver):
     _fallback = CVDriver()
+    _planned_pit_lap = 2
 
     def __init__(
         self,
@@ -131,6 +133,11 @@ class BudgetedCompactGateDriver(CompactGateDriver):
         if straight_speed_gain is None:
             straight_speed_gain = 0.0 if deadband_rad == slope_mps_per_rad == 0.0 else STRAIGHT_SPEED_GAIN
         self._straight_speed_gain = straight_speed_gain
+        self._opponent_guard.pass_speed_limit = 7.5
+
+    def load(self, weights_dir: Path | None) -> None:
+        super().load(weights_dir)
+        self._opponent_guard.pass_speed_limit = 7.5
 
     def _make_inference(self, weights):
         self._fallback.drive(Observation(np.full((240, 320, 3), 80, dtype=np.uint8), 0.0, 0, "practice"))
@@ -146,11 +153,19 @@ class BudgetedCompactGateDriver(CompactGateDriver):
         return action
 
     def drive(self, observation: Observation) -> Action:
-        action = super().drive(observation)
+        token = _tick_preview.set(RoadPreview(observation.frame))
+        try:
+            action = super().drive(observation)
+        finally:
+            _tick_preview.reset(token)
         if self.slope_mps_per_rad == 0.0:
             return action
         excess_steering = max(0.0, abs(action.steering_rad) - self.deadband_rad)
         cap = max(0.0, 8.0 - self.slope_mps_per_rad * excess_steering)
+        grip = getattr(observation.situation, "grip_fraction", 1.0)
+        if grip is not None and grip < 1.0 and excess_steering > 0.0:
+            corner_weight = min(1.0, excess_steering / STRAIGHT_STEERING_RAD)
+            cap *= 1.0 - corner_weight * (1.0 - sqrt(max(0.0, grip)))
         if action.target_speed_mps > cap:
             return replace(action, target_speed_mps=cap)
         return action

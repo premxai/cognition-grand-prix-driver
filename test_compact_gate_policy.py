@@ -1,3 +1,4 @@
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
@@ -8,7 +9,7 @@ import pytest
 from simulation.grand_prix.policy import Action, CarState, Observation, OpponentReading, RaceSituation
 
 from driver import Drive
-from participants import compact_gate_policy, vision_resnet_policy
+from participants import compact_gate_policy, cv_planner, vision_resnet_policy
 from participants.vision_resnet_policy import Controller, ControllerConfig, Driver as VisionDriver
 
 
@@ -179,3 +180,46 @@ def test_active_chevron_keeps_lap_two_compound_change(monkeypatch):
     action = driver.drive(observation)
     assert action.target_speed_mps == pytest.approx(6.2)
     assert action.pit_request and action.pit_compound in {"medium", "soft"}
+
+
+@pytest.mark.parametrize("degradation,expected", [(1.0, "medium"), (1.35, "hard")])
+def test_compact_starts_soft_and_changes_compound_on_lap_two(monkeypatch, degradation, expected):
+    monkeypatch.setattr(compact_gate_policy.Driver, "_drive", lambda self, obs: Action(0.0, 7.0))
+    driver = Drive()
+    assert driver.choose_starting_tyre({"track_degradation": degradation, "mandatory_pit": True}) == "soft"
+    situation = RaceSituation(1, 1, 10, None, None, 1.0, False, "none", False, False,
+                              tyre_compound="soft", compounds_used=("soft",), track_degradation=degradation)
+    obs = Observation(np.full((240, 320, 3), 80, np.uint8), 7.0, 0, "race", situation=situation)
+    assert not driver.drive(obs).pit_request
+    action = driver.drive(replace(obs, tick=1, situation=replace(situation, lap=2, pit_window_open=True)))
+    assert action.pit_request and action.pit_compound == expected
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_compact_shares_one_centerline_per_tick_with_guard(monkeypatch, fallback):
+    driver = Drive()
+    controller = Controller(ControllerConfig(preview_weight=0.5))
+
+    def base_drive(self, obs):
+        if fallback:
+            raise compact_gate_policy._InferenceUnavailable
+        return controller.action(obs, 0.0, 7.0, 8.0)
+
+    monkeypatch.setattr(compact_gate_policy.Driver, "_drive", base_drive)
+    frame = np.full((240, 320, 3), 80, np.uint8)
+    leader = OpponentReading(valid=True, range_m=1.6, longitudinal_m=1.6, track_gap_m=1.6)
+    obs = Observation(frame, 4.0, 0, "race", opponents=(leader,))
+    with patch.object(cv_planner, "_centerline", wraps=cv_planner._centerline) as centerline:
+        assert driver.drive(obs).steering_rad > 0
+        assert centerline.call_count == 1
+        driver.drive(replace(obs, tick=1))
+        assert centerline.call_count == 2
+
+
+@pytest.mark.parametrize("steering,expected", [(0.0, 8.0), (-0.2, (8.0 - 0.2) * 0.8)])
+def test_compact_scales_only_corner_cap_for_low_grip(monkeypatch, steering, expected):
+    monkeypatch.setattr(compact_gate_policy.Driver, "_drive", lambda self, obs: Action(steering, 8.0))
+    driver = Drive(deadband_rad=0.0, slope_mps_per_rad=1.0)
+    situation = RaceSituation(1, 1, 10, None, None, 0.64, False, "none", False, False)
+    obs = Observation(np.full((120, 160, 3), 80, np.uint8), 6.0, 0, "race", situation=situation)
+    assert driver.drive(obs).target_speed_mps == pytest.approx(expected)

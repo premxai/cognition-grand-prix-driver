@@ -37,7 +37,10 @@ class TyreStrategyTest(unittest.TestCase):
         self.assertIn(choose_starting_tyre(high_deg_race), ("medium", "hard"))
         self.assertNotEqual(choose_starting_tyre(low_deg_race), "hard")
         self.assertNotEqual(choose_starting_tyre(high_deg_race), "soft")
-        self.assertEqual(drive.choose_starting_tyre(high_deg_race), choose_starting_tyre(high_deg_race))
+        self.assertEqual(
+            drive.choose_starting_tyre(high_deg_race),
+            choose_starting_tyre(high_deg_race, planned_pit_lap=drive._planned_pit_lap),
+        )
 
     def test_pit_compound_satisfies_two_compound_rule(self):
         next_compound = choose_pit_compound(

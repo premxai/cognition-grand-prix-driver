@@ -29,7 +29,7 @@ from .vision_resnet_policy import (
 
 
 class Driver:
-    _planned_pit_lap: int | None = None
+    _planned_pit_lap: int | None = 2
 
     def __init__(self, vision_controller: ControllerConfig = TUNED_CONTROLLER) -> None:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)

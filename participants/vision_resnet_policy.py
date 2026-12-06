@@ -3,6 +3,7 @@
 import ctypes
 from dataclasses import dataclass
 from functools import lru_cache
+import math
 import os
 from pathlib import Path
 
@@ -88,6 +89,15 @@ def _preview_speed(frame, current_speed, speed_cap, cfg):
 
 
 class Controller:
+    _RACE_GRIP_MIN_SCALE = 0.72
+    _RACE_STRIKE_DERATE = 0.06
+    _RACE_STRIKE_MAX = 4
+    _RACE_STRIKE_MIN_SCALE = 0.74
+    _RECOVERY_SPEED_MPS = 2.2
+    _DAMAGE_RECOVERY_TICKS = 30
+    _STALL_RECOVERY_TICKS = 25
+    _STALL_TRIGGER_TICKS = 6
+
     def __init__(self, config: ControllerConfig) -> None:
         self.config = config
         self.reset()
@@ -95,9 +105,18 @@ class Controller:
     def reset(self) -> None:
         self.previous: Action | None = None
         self.previous_key: tuple[str, int] | None = None
+        self._last_damage: float = 0.0
+        self._recovery_ticks: int = 0
+        self._stall_ticks: int = 0
 
     def action(self, observation: Observation, steering: float, speed: float, speed_cap: float) -> Action:
         cfg = self.config
+        contiguous = self.previous is not None and self.previous_key == (observation.phase, observation.tick - 1)
+        if not contiguous:
+            self._last_damage = 0.0
+            self._recovery_ticks = 0
+            self._stall_ticks = 0
+
         speed_fraction = min(1.0, max(0.0, observation.speed_mps / SPEED_SCALE))
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
         steering = max(-STEER_SCALE, min(STEER_SCALE, steering * gain))
@@ -106,10 +125,53 @@ class Controller:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:
                 speed += cfg.preview_weight * (preview - speed)
-        if observation.car_state is not None:
-            speed *= 1.0 - cfg.strike_derate * min(2, observation.car_state.track_limit_strikes)
+
+        is_race = observation.phase == "race"
+        if is_race and observation.situation is not None:
+            grip = float(observation.situation.grip_fraction)
+            if grip < 0.999:
+                grip_scale = max(self._RACE_GRIP_MIN_SCALE, math.sqrt(max(0.35, grip)))
+                speed *= grip_scale
+
+        if observation.car_state is not None and cfg.strike_derate > 0:
+            strikes = max(0, int(observation.car_state.track_limit_strikes))
+            if is_race:
+                derate = max(cfg.strike_derate, self._RACE_STRIKE_DERATE)
+                speed *= max(self._RACE_STRIKE_MIN_SCALE, 1.0 - derate * min(self._RACE_STRIKE_MAX, strikes))
+            else:
+                speed *= 1.0 - cfg.strike_derate * min(2, strikes)
+
+        if observation.car_state is not None and is_race:
+            damage = float(observation.car_state.damage_fraction)
+            if contiguous and damage > self._last_damage + 1e-4:
+                self._recovery_ticks = max(self._recovery_ticks, self._DAMAGE_RECOVERY_TICKS)
+            self._last_damage = damage
+
+        if is_race:
+            blocked_ahead = any(
+                o.valid and 0.0 < o.longitudinal_m < 3.0 and abs(o.lateral_m) < 0.7
+                for o in observation.opponents
+            )
+            if (
+                contiguous
+                and self.previous is not None
+                and self.previous.target_speed_mps >= 3.0
+                and observation.speed_mps < 1.2
+                and not blocked_ahead
+            ):
+                self._stall_ticks += 1
+                if self._stall_ticks >= self._STALL_TRIGGER_TICKS:
+                    self._recovery_ticks = max(self._recovery_ticks, self._STALL_RECOVERY_TICKS)
+                    self._stall_ticks = 0
+            else:
+                self._stall_ticks = 0
+
+            if self._recovery_ticks > 0:
+                self._recovery_ticks -= 1
+                speed = min(speed, self._RECOVERY_SPEED_MPS)
+
         speed = min(speed_cap, max(0.5, speed))
-        if self.previous is not None and self.previous_key == (observation.phase, observation.tick - 1):
+        if contiguous and self.previous is not None:
             smoothing = cfg.steering_smoothing * speed_fraction
             steering += smoothing * (self.previous.steering_rad - steering)
             if speed > self.previous.target_speed_mps:

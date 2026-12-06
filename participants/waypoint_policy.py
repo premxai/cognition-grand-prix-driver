@@ -118,6 +118,8 @@ class WaypointDriver(BudgetedCompactGateDriver):
         steering = action.steering_rad + cfg.steer_weight * (steer - action.steering_rad)
         steering = max(-MAX_STEER_RAD, min(MAX_STEER_RAD, steering))
         target = max(cfg.min_speed, min(SPEED_CAP, cfg.speed_scale * target))
+        if observation.car_state is not None:
+            target *= 1.0 - self._vision_controller.strike_derate * min(2, observation.car_state.track_limit_strikes)
         if cfg.ceiling:
             speed = min(action.target_speed_mps, target) + cfg.boost_weight * max(0.0, target - action.target_speed_mps)
         else:
@@ -125,8 +127,6 @@ class WaypointDriver(BudgetedCompactGateDriver):
         if cfg.decel_mps2 and self._last_target is not None and self._last_target[0] == observation.tick - 1:
             speed = max(speed, self._last_target[1] - cfg.decel_mps2 * cfg.control_dt_s)
         self._last_target = (observation.tick, speed)
-        if observation.car_state is not None:
-            speed *= 1.0 - self._vision_controller.strike_derate * min(2, observation.car_state.track_limit_strikes)
         return replace(action, steering_rad=steering, target_speed_mps=max(0.5, min(SPEED_CAP, speed)))
 
 

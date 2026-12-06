@@ -9,6 +9,7 @@ from .config import TARGET_SPEED_MPS
 from .gpu_policy import CHECKPOINT as GRAND_PRIX_CHECKPOINT, Driver as GrandPrixDriver
 from .model import make_policy
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as RookieDriver
+from .rookie_policy import VISION_CHECKPOINT_NAME
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
 from .tyre_strategy import choose_starting_tyre as default_starting_tyre, recommend_pit_action
@@ -30,9 +31,10 @@ class Driver:
             raise ValueError("Supply a directory containing a starter checkpoint")
         grand_prix_weights = weights_dir / GRAND_PRIX_CHECKPOINT
         rookie_weights = weights_dir / ROOKIE_CHECKPOINT_NAME
+        vision_weights = weights_dir / VISION_CHECKPOINT_NAME
         track_weights = weights_dir / "track.weights.npz"
         toy_weights = weights_dir / "toy.weights.json"
-        checkpoints = (grand_prix_weights, rookie_weights, track_weights, toy_weights)
+        checkpoints = (grand_prix_weights, rookie_weights, vision_weights, track_weights, toy_weights)
         count = sum(path.is_file() for path in checkpoints)
         if not count:
             names = ", ".join(path.name for path in checkpoints)
@@ -44,6 +46,11 @@ class Driver:
             self.policy.load(weights_dir)
         elif rookie_weights.is_file():
             self.policy = RookieDriver()
+            self.policy.load(weights_dir)
+        elif vision_weights.is_file():
+            from .garage_vision import Driver as VisionDriver
+
+            self.policy = VisionDriver()
             self.policy.load(weights_dir)
         elif track_weights.is_file():
             self.policy = load_track_policy(track_weights)

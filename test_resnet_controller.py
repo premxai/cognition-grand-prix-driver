@@ -43,6 +43,14 @@ class ResNetControllerTest(unittest.TestCase):
         self.assertGreater(straight.target_speed_mps, 7)
         self.assertLess(bend.target_speed_mps, 7)
 
+    def test_camera_braking_and_strikes_reduce_a_capped_target(self):
+        controller = Controller(TUNED_CONTROLLER)
+        with patch("participants.vision_resnet_policy._preview_speed", return_value=5.0):
+            before_strike = controller.action(self.observation(7), 0, 7.4, 8).target_speed_mps
+            after_strike = controller.action(self.observation(7, 1, strikes=1), 0, 7.4, 8).target_speed_mps
+        self.assertAlmostEqual(before_strike, 8 + TUNED_CONTROLLER.preview_weight * (5 - 8))
+        self.assertAlmostEqual(after_strike, before_strike * (1 - TUNED_CONTROLLER.strike_derate))
+
     def test_official_worker_passes_config_only_to_resnet(self):
         config = ControllerConfig(speed_scale=1.1)
         with (patch.object(Path, "is_file", lambda path: path.name == CHECKPOINT),

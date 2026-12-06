@@ -98,7 +98,7 @@ class Controller:
         speed_fraction = min(1.0, max(0.0, observation.speed_mps / SPEED_SCALE))
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
         steering = max(-STEER_SCALE, min(STEER_SCALE, steering * gain))
-        speed *= cfg.speed_scale
+        speed = min(speed_cap, speed * cfg.speed_scale)
         if cfg.preview_weight:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:

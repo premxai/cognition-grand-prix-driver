@@ -166,7 +166,7 @@ class TrackFilter:
             if cost[best] <= self.GATE:
                 self.s = float(cands[best])
                 self.n = float(0.7 * nc[best] + 0.3 * self.n)
-                self.yaw = float(m.heading[js[best]] + 0.7 * ec[best] + 0.3 * (self.yaw - m.heading[js[best]]))
+                self.yaw = float(m.heading[js[best]] + 0.7 * ec[best] + 0.3 * _wrap(self.yaw - m.heading[js[best]]))
                 self.cost = float(cost[best])
                 self.total = SCORE_DECAY * self.total + self.cost
                 self.lost = 0

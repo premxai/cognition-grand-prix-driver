@@ -78,7 +78,7 @@ Starting from an export? [Commit your source and get its SHA](SUBMISSION.md#loca
 
 The portal loads `driver:Drive`. This research branch's entry point requires
 `compact-gate-ppo.weights.npz` from
-[`premxai/cognition-grand-prix-driver-weights@c941c7b61063198fdeb3bda6cac1fcc16a6eadb8`](https://huggingface.co/premxai/cognition-grand-prix-driver-weights/tree/c941c7b61063198fdeb3bda6cac1fcc16a6eadb8).
+[`premxai/cognition-grand-prix-driver-weights@ccd01bb41bd4ff9bc5a54c4b98676201fbd6f85a`](https://huggingface.co/premxai/cognition-grand-prix-driver-weights/tree/ccd01bb41bd4ff9bc5a54c4b98676201fbd6f85a).
 The checkpoint is verified and the driver warms up in `load()`. It does not
 download anything or read files during steps. This revision is a practice
 candidate only, not an official entry. The lowercase `driver:drive` still

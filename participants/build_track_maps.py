@@ -52,7 +52,7 @@ def min_curvature_offsets(x, y, nx, ny, lo, hi, step=4):
     result = lsq_linear(A, b, bounds=(lo[idx], hi[idx]), lsmr_tol="auto", max_iter=5000)
     coarse = np.concatenate([result.x, result.x[:1]])
     grid = np.concatenate([idx, [len(x)]])
-    return np.interp(np.arange(len(x)), grid, coarse)
+    return np.clip(np.interp(np.arange(len(x)), grid, coarse), lo, hi)
 
 
 def build(track, margin):

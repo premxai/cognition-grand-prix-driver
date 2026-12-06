@@ -105,7 +105,10 @@ class OpponentGuard:
             cap_distance = 0.35 + 0.10 * ego_speed + closing ** 2 / 10
             if gap <= cap_distance:
                 lead_speed = max(0.0, ego_speed - car.track_closing_speed_mps)
-                speed = min(speed, max(0.0, lead_speed - 2 * max(0.0, 0.23 - gap)))
+                cap = max(0.0, lead_speed - 2 * max(0.0, 0.23 - gap))
+                if passing and lead_speed < 0.15:
+                    cap = max(cap, min(0.6, 2 * max(0.0, gap - 0.15)))
+                speed = min(speed, cap)
 
         for car, _ in nearby:
             lateral = car.lateral_m

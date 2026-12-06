@@ -1,3 +1,4 @@
+import math
 import unittest
 from unittest.mock import patch
 
@@ -13,8 +14,8 @@ class OpponentGuardTest(unittest.TestCase):
         self.frame = np.zeros((1, 1, 3), dtype=np.uint8)
         self.base_action = Action(0.2, 5.0, pit_request=True, pit_compound="hard")
 
-    def drive(self, *opponents, phase="race", action=None):
-        observation = Observation(self.frame, 4.0, 0, phase, opponents=opponents)
+    def drive(self, *opponents, phase="race", action=None, speed=4.0):
+        observation = Observation(self.frame, speed, 0, phase, opponents=opponents)
         with patch.object(self.driver, "_drive", return_value=action or self.base_action):
             return self.driver.drive(observation)
 
@@ -38,6 +39,15 @@ class OpponentGuardTest(unittest.TestCase):
         car = OpponentReading(valid=True, range_m=3, longitudinal_m=3, track_gap_m=3,
                               track_closing_speed_mps=2, length_m=0.58, width_m=0.31)
         self.assertIs(self.drive(car), self.base_action)
+
+    def test_stopped_leader_can_be_passed_from_a_standstill(self):
+        self.frame = np.full((120, 160, 3), 75, dtype=np.uint8)
+        stopped = OpponentReading(valid=True, range_m=0.85, longitudinal_m=0.85, track_gap_m=0.85,
+                                  length_m=0.58, width_m=0.31)
+        action = self.drive(stopped, speed=0.0)
+        self.assertGreater(action.steering_rad, 0)
+        self.assertGreater(action.target_speed_mps, 0)
+        self.assertLessEqual(action.target_speed_mps, 0.6)
 
     def test_pass_requires_visible_clear_road_and_only_speeds_up_with_lateral_clearance(self):
         self.frame = np.full((120, 160, 3), 75, dtype=np.uint8)

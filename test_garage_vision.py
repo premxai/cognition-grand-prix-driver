@@ -10,7 +10,7 @@ import torch
 from driver import Drive
 from participants.garage_vision import CHECKPOINT_FORMAT, VisionPolicy
 from participants.garage_rollouts import collect
-from participants.garage_vision_train import load_rollout_data, load_training_data
+from participants.garage_vision_train import load_rollout_data, load_training_data, validate_rollout_split
 from participants.rookie_policy import VISION_CHECKPOINT_NAME
 from simulation.grand_prix.policy import Action, Observation
 
@@ -85,3 +85,14 @@ class GarageVisionTests(unittest.TestCase):
                          speeds=np.ones(1, dtype=np.float32), actions=np.zeros((1, 2), dtype=np.float32))
                 with self.assertRaisesRegex(ValueError, "training circuit and seed"):
                     load_rollout_data([path], torch.device("cpu"))
+
+    def test_expert_and_mixed_rollouts_from_one_circuit_and_seed_stay_together(self):
+        expert = self.root / "expert.npz"
+        mixed = self.root / "mixed.npz"
+        np.savez(expert, track="Spa", seed=17)
+        np.savez(mixed, track="Spa", seed=17)
+        with self.assertRaisesRegex(ValueError, "disjoint fit and validation rollout groups"):
+            validate_rollout_split([expert], [mixed])
+
+        np.savez(mixed, track="Spa", seed=31)
+        validate_rollout_split([expert], [mixed])

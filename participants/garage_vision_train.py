@@ -14,14 +14,31 @@ from .garage_vision import CHECKPOINT_FORMAT, IMAGE_SIZE, SPEED_MAX, SPEED_MIN, 
 from .rookie_policy import VISION_CHECKPOINT_NAME
 
 
+def rollout_group(archive, path: Path) -> tuple[str, int]:
+    track, seed = archive["track"].item(), archive["seed"].item()
+    if track not in TRACKS or not 0 <= seed < 100:
+        raise ValueError(f"{path}: expected a public training circuit and seed")
+    return track, seed
+
+
+def validate_rollout_split(fit: list[Path], validation: list[Path]) -> None:
+    def groups(paths):
+        keys = set()
+        for path in paths:
+            with np.load(path, allow_pickle=False) as archive:
+                keys.add(rollout_group(archive, path))
+        return keys
+
+    if not fit or groups(fit) & groups(validation):
+        raise ValueError("Expected disjoint fit and validation rollout groups (circuit, seed)")
+
+
 def load_rollout_data(paths: list[Path], device: torch.device):
     frames, speeds, labels = [], [], []
     for path in paths:
         with np.load(path, allow_pickle=False) as archive:
-            track, seed = archive["track"].item(), archive["seed"].item()
+            rollout_group(archive, path)
             rgb, speed, actions = (archive[key] for key in ("frames", "speeds", "actions"))
-        if track not in TRACKS or not 0 <= seed < 100:
-            raise ValueError(f"{path}: expected a public training circuit and seed")
         if (rgb.shape != (len(rgb), 120, 160, 3) or rgb.dtype != np.uint8
                 or speed.shape != (len(rgb),) or actions.shape != (len(rgb), 2)
                 or not len(rgb) or not np.isfinite(speed).all() or not np.isfinite(actions).all()):
@@ -89,9 +106,8 @@ def train(dataset: Path, weights_dir: Path, epochs: int, batch_size: int, *,
           validation_rollouts: list[Path] | None = None) -> None:
     if epochs < 2 or batch_size < 2:
         raise ValueError("Need at least two epochs (frozen then fine-tuning) and batch size >= 2")
-    if validation_rollouts and (not rollouts or set(map(Path.resolve, rollouts)) &
-                                set(map(Path.resolve, validation_rollouts))):
-        raise ValueError("Expected disjoint fit and validation rollout files")
+    if validation_rollouts:
+        validate_rollout_split(rollouts or [], validation_rollouts)
     device = torch.device("cuda")
     if not torch.cuda.is_available():
         raise RuntimeError("This trainer needs a CUDA GPU")

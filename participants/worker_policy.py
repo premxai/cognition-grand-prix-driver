@@ -8,6 +8,7 @@ from simulation.grand_prix.policy import Action, Observation
 from .config import TARGET_SPEED_MPS
 from .gpu_policy import CHECKPOINT as GRAND_PRIX_CHECKPOINT, Driver as GrandPrixDriver
 from .model import make_policy
+from .opponent_guard import OpponentGuard
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as RookieDriver
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
@@ -17,6 +18,7 @@ from .tyre_strategy import choose_starting_tyre as default_starting_tyre, recomm
 class Driver:
     def __init__(self) -> None:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)
+        self._opponent_guard = OpponentGuard()
         self.policy = None
 
     def choose_starting_tyre(self, race_info: dict) -> str:
@@ -50,9 +52,10 @@ class Driver:
         else:
             self.policy = make_policy(toy_weights)
         self._recent_track_speeds.clear()
+        self._opponent_guard = OpponentGuard()
 
     def drive(self, observation: Observation) -> Action:
-        action = self._drive(observation)
+        action = self._opponent_guard.apply(observation, self._drive(observation))
         if action.pit_request:
             return action
         try:

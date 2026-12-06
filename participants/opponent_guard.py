@@ -90,11 +90,11 @@ class OpponentGuard:
                 leader, _ = min(blockers, key=lambda reading: reading[0].track_gap_m)
                 preferred = -1 if leader.lateral_m > 0.12 else 1
                 sides = (preferred, -preferred)
-            route_center = float(np.median(center[:5])) if len(center) else 0.0
             for side in sides:
                 if not len(center) or any(
-                    abs(offset - (route_center + side * _PASS_OFFSET_M)) < _clearance(car)
-                    for car, offset in nearby if car.track_gap_m > -0.85
+                    abs(car.lateral_m - (float(np.interp(car.longitudinal_m, x, center))
+                                         + side * _PASS_OFFSET_M)) < _clearance(car)
+                    for car, _ in nearby if car.track_gap_m > -0.85
                 ):
                     continue
                 candidate = _passing_steering(observation, side, x, center)

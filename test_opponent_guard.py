@@ -55,6 +55,19 @@ class OpponentGuardTest(unittest.TestCase):
                                    relative_heading_rad=math.pi / 2, length_m=0.58, width_m=0.31)
         self.assertEqual(self.drive(crossing).target_speed_mps, 0)
 
+    def test_does_not_steer_into_the_occupied_lane_on_a_bend(self):
+        x = np.arange(1.0, 3.0, 0.25)
+        center = 0.35 * x
+        leader = OpponentReading(valid=True, range_m=1.6, longitudinal_m=1.6, track_gap_m=1.6,
+                                 track_closing_speed_mps=2, length_m=0.58, width_m=0.31)
+        on_left = OpponentReading(valid=True, range_m=2.4, longitudinal_m=2.0, lateral_m=1.28,
+                                  track_gap_m=2.3, relative_heading_rad=2 * math.atan(0.35),
+                                  length_m=0.58, width_m=0.31)
+        with (patch("participants.opponent_guard._centerline", return_value=(x, center)),
+              patch("participants.opponent_guard._passing_steering", side_effect=lambda obs, side, x, y: 0.2 * side)):
+            action = self.drive(leader, on_left, action=Action(0.0, 5.0))
+        self.assertLessEqual(action.steering_rad, 0)
+
     def test_pass_requires_visible_clear_road_and_only_speeds_up_with_lateral_clearance(self):
         self.frame = np.full((120, 160, 3), 75, dtype=np.uint8)
         leader = OpponentReading(valid=True, range_m=1.6, longitudinal_m=1.6, track_gap_m=1.6,

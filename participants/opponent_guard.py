@@ -149,7 +149,7 @@ class OpponentGuard:
                 and abs(offset) < _clearance(car) - 0.02
                 for car, offset in nearby
             )
-            if not pass_blocked:
+            if not pass_blocked and action.target_speed_mps > 2.5:
                 # Complete straight passes briskly before the next braking zone.
                 curve_speed = math.sqrt(3.5 * _WHEELBASE_M / max(0.01, abs(math.tan(steering))))
                 traffic_speed = max(ego_speed - car.track_closing_speed_mps for car, _ in nearby)

@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from participants.vision_resnet_policy import CHECKPOINT, TUNED_CONTROLLER, Controller, ControllerConfig, Driver
+from participants.vision_resnet_policy import CHECKPOINT, TUNED_CONTROLLER, Controller, ControllerConfig, Driver, _Inference
 from participants.worker_policy import Driver as Worker
 from simulation.grand_prix.policy import CarState, Observation
 from tune_resnet import feasible, lap_cost, RACE_LAPS
@@ -50,6 +50,28 @@ class ResNetControllerTest(unittest.TestCase):
             for worker, expected in ((Worker(), TUNED_CONTROLLER), (Worker(config), config)):
                 worker.load(Path("weights"))
                 self.assertIs(worker.policy.controller_config, expected)
+
+    def test_straight_boost_requires_road_steering_and_learned_speed_to_agree(self):
+        controller = Controller(ControllerConfig(straight_speed_boost=0.9))
+        with patch("participants.vision_resnet_policy._preview_speed",
+                   side_effect=[8.0, 6.7, 8.0, 8.0, None, 8.0]):
+            action = lambda steer=0.0, speed=6.8: controller.action(self.observation(6), steer, speed, 8)
+            self.assertAlmostEqual(action().target_speed_mps, 7.7)
+            self.assertEqual(action().target_speed_mps, 6.8)
+            self.assertEqual(action(steer=0.12).target_speed_mps, 6.8)
+            self.assertEqual(action(speed=5.5).target_speed_mps, 5.5)
+            self.assertEqual(action().target_speed_mps, 6.8)
+            self.assertEqual(action(speed=7.9).target_speed_mps, 8.0)
+
+    def test_max_pool_matches_padded_3x3_stride_2_reference(self):
+        inference = _Inference()
+        rng = np.random.default_rng(42)
+        for _ in range(2):
+            stem = rng.uniform(-10, -1, size=inference.stem.out.shape).astype(np.float32)
+            padded = np.pad(stem, ((1, 1), (1, 1), (0, 0)), constant_values=-np.inf)
+            windows = np.lib.stride_tricks.sliding_window_view(padded, (3, 3), axis=(0, 1))
+            expected = windows[::2, ::2].max(axis=(-2, -1))
+            np.testing.assert_array_equal(inference._max_pool(stem), expected)
 
     def test_worker_warms_the_race_path_and_resets_driving_state(self):
         def load(driver, _weights):

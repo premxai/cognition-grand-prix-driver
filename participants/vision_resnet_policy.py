@@ -46,6 +46,7 @@ class ControllerConfig:
     brake_mps2: float = 4.5
     lateral_mps2: float = 6.0
     side_ray_weight: float = 0.6
+    straight_speed_boost: float = 0.0
 
 
 TUNED_CONTROLLER = ControllerConfig(
@@ -59,6 +60,7 @@ TUNED_CONTROLLER = ControllerConfig(
     brake_mps2=3.0,
     lateral_mps2=7.995461884930644,
     side_ray_weight=0.5034042737013406,
+    straight_speed_boost=0.9,
 )
 
 
@@ -102,10 +104,16 @@ class Controller:
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
         steering = max(-STEER_SCALE, min(STEER_SCALE, steering * gain))
         speed *= cfg.speed_scale
-        if cfg.preview_weight:
+        if cfg.preview_weight or cfg.straight_speed_boost:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:
                 speed += cfg.preview_weight * (preview - speed)
+                if cfg.straight_speed_boost:
+                    clear_road = min(1.0, max(0.0, (preview - 7.0) / 0.8))
+                    learned_confidence = min(1.0, max(0.0, (speed - 5.7) / 1.0))
+                    straight_steering = min(1.0, max(0.0, (0.10 - abs(steering)) / 0.06))
+                    boost = cfg.straight_speed_boost * clear_road * learned_confidence * straight_steering
+                    speed += min(boost, max(0.0, preview - speed))
         if observation.car_state is not None:
             speed *= 1.0 - cfg.strike_derate * min(2, observation.car_state.track_limit_strikes)
         speed = min(speed_cap, max(0.5, speed))
@@ -209,8 +217,8 @@ class _Inference:
         self.stem = _Conv(self.image.shape, 64, 7, 2)
         h, w, channels = self.stem.out.shape
         self.pool_pad = np.full((h + 2, w + 2, channels), -np.inf, dtype=np.float32)
-        self.pool_windows = sliding_window_view(self.pool_pad, (3, 3), axis=(0, 1))[::2, ::2]
-        self.pool = np.empty(self.pool_windows.shape[:3], dtype=np.float32)
+        self.pool_rows = np.empty((h + 2, (w + 1) // 2, channels), dtype=np.float32)
+        self.pool = np.empty(((h + 1) // 2, (w + 1) // 2, channels), dtype=np.float32)
         shape = self.pool.shape
         self.blocks = []
         for name, _, outputs, stride in BLOCKS:
@@ -225,15 +233,22 @@ class _Inference:
         self.hidden2 = np.empty(HIDDEN2, dtype=np.float32)
         self.action = np.empty(2, dtype=np.float32)
 
+    def _max_pool(self, stem: np.ndarray) -> np.ndarray:
+        padded, rows, pooled = self.pool_pad, self.pool_rows, self.pool
+        padded[1:-1, 1:-1] = stem
+        np.maximum(padded[:, :-2:2], padded[:, 1:-1:2], out=rows)
+        np.maximum(rows, padded[:, 2::2], out=rows)
+        np.maximum(rows[:-2:2], rows[1:-1:2], out=pooled)
+        np.maximum(pooled, rows[2::2], out=pooled)
+        return pooled
+
     def predict(self, frame: np.ndarray, speed_mps: float, weights: dict[str, np.ndarray]) -> np.ndarray:
         offsets = _resize_offsets(*frame.shape[:2])
         np.take(frame.reshape(-1, 3), offsets, axis=0, out=self.rgb, mode="clip")
         np.divide(self.resized, np.float32(255), out=self.image)
         self.image -= MEAN
         self.image /= STD
-        self.pool_pad[1:-1, 1:-1] = _relu(self.stem(self.image, weights, STEM))
-        self.pool_windows.max(axis=(-2, -1), out=self.pool)
-        x = self.pool
+        x = self._max_pool(_relu(self.stem(self.image, weights, STEM)))
         for name, conv1, conv2, downsample in self.blocks:
             skip = downsample(x, weights, f"{name}.downsample.0") if downsample is not None else x
             y = _relu(conv1(x, weights, f"{name}.conv1"))

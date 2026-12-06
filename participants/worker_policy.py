@@ -8,6 +8,7 @@ from simulation.grand_prix.policy import Action, Observation
 from .config import TARGET_SPEED_MPS
 from .gpu_policy import CHECKPOINT as GRAND_PRIX_CHECKPOINT, Driver as GrandPrixDriver
 from .model import make_policy
+from .opponent_guard import guard_action
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as RookieDriver
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
@@ -52,7 +53,7 @@ class Driver:
         self._recent_track_speeds.clear()
 
     def drive(self, observation: Observation) -> Action:
-        action = self._drive(observation)
+        action = guard_action(observation, self._drive(observation))
         if action.pit_request:
             return action
         try:

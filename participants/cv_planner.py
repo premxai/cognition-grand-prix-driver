@@ -37,25 +37,40 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
     road = visible & (np.abs(red - green) <= 23) & (np.abs(blue - green) <= 26)
     road &= (green >= 14) & (green <= 245)
 
+    transitions = np.empty((road.shape[0], road.shape[1] + 1), dtype=bool)
+    transitions[:, 0] = road[:, 0]
+    transitions[:, -1] = road[:, -1]
+    np.not_equal(road[:, 1:], road[:, :-1], out=transitions[:, 1:-1])
+    strip_ids, edges = transitions.nonzero()
+    if not len(edges):
+        return _DISTANCES[:0], np.asarray([])
+    starts, stops = edges[::2], edges[1::2]
+    run_strips = strip_ids[::2]
+    joins = (run_strips[1:] == run_strips[:-1]) & (starts[1:] - stops[:-1] <= 5)
+    start_mask = np.concatenate(([True], ~joins))
+    stop_mask = np.concatenate((~joins, [True]))
+    lows = _LATERAL[starts[start_mask]]
+    highs = _LATERAL[stops[stop_mask] - 1]
+    broad = highs - lows >= 0.35
+    lows, highs = lows[broad], highs[broad]
+    offsets = np.bincount(run_strips[start_mask][broad], minlength=len(road)).cumsum()
+    first_visible = _LATERAL[visible.argmax(axis=1)]
+    last_visible = _LATERAL[len(_LATERAL) - 1 - visible[:, ::-1].argmax(axis=1)]
+
     centers = []
     previous = 0.0
-    for strip, in_view in zip(road, visible):
-        edges = np.flatnonzero(np.diff(strip, prepend=False, append=False))
-        gaps = edges[2::2] - edges[1:-1:2]
-        join = np.flatnonzero(gaps <= 5)
-        edges = np.delete(edges, np.ravel(np.column_stack((2 * join + 1, 2 * join + 2))))
-        lows = _LATERAL[edges[::2]]
-        highs = _LATERAL[edges[1::2] - 1]
-        broad = highs - lows >= 0.35
-        lows, highs = lows[broad], highs[broad]
-        if not len(lows):
+    start = 0
+    for strip, stop in enumerate(offsets):
+        if stop == start:
             break
-        gap = np.maximum(lows - previous, previous - highs)
-        index = np.argmin(gap + 0.15 * np.abs((lows + highs) / 2 - previous))
+        strip_lows, strip_highs = lows[start:stop], highs[start:stop]
+        start = stop
+        gap = np.maximum(strip_lows - previous, previous - strip_highs)
+        index = np.argmin(gap + 0.15 * np.abs((strip_lows + strip_highs) / 2 - previous))
         if gap[index] > 0.4:
             break
-        low, high = lows[index], highs[index]
-        first, last = _LATERAL[in_view][[0, -1]]
+        low, high = strip_lows[index], strip_highs[index]
+        first, last = first_visible[strip], last_visible[strip]
         if low == first and high == last:
             minimum_center = high - _HALF_WIDTH
             maximum_center = low + _HALF_WIDTH

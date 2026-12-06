@@ -65,9 +65,9 @@ laps were clean, with zero track-limit strikes and no detected collisions.
 
 Stock seeds: 100, 101, 102. Replica seeds: 100, 101. On held-out Zandvoort
 the tuned controller also finished two 10-lap races per renderer with zero
-strikes. The scorer measured 13.643 ms p99 / 15.042 ms max on 200 local 320×240
-calls; a separate sequential sample measured 14.817 ms p99 with one call above
-25 ms (28.812 ms max). The synthetic pit check passed (hard to medium on lap 2).
-These tests don't establish H100 timing or safety in traffic.
+strikes. On 200 local 320×240 calls, the final entry measured 14.123 ms p99 /
+17.233 ms max on a dedicated CPU core, vs. 29.712 ms p99 / 31.864 ms max during
+the parallel scoring run. The synthetic pit check passed (hard to medium on
+lap 2). These tests don't establish H100 timing or safety in traffic.
 
 `driver:Drive` uses the frozen `TUNED_CONTROLLER` for ResNet weights only.

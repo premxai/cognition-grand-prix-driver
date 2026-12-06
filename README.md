@@ -84,6 +84,14 @@ download anything or read files during steps. This revision is a practice
 candidate only, not an official entry. The lowercase `driver:drive` still
 loads the legacy checkpoints for local tools.
 
+The compact policy waits up to 15 ms for a single in-flight inference. On a
+miss it uses the current camera frame to estimate the road centerline and
+choose steering and speed; it does not queue another frame while inference is
+busy or apply a late result. Both paths still run the traffic and tyre/pit
+logic. This is a soft inference budget, not a guarantee on total reply time:
+process scheduling, the Python GIL, and runner-side request/reply overhead
+can still cause misses.
+
 You can replace your submission before the cutoff in the
 [15-minute practice window](PRACTICE.md#portal-practice). Your latest entry
 locks when qualifying starts. Qualifying determines the starting grid.

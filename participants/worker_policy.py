@@ -8,6 +8,11 @@ import numpy as np
 from simulation.grand_prix.policy import Action, CarState, Observation, OpponentReading, RaceSituation
 
 from .config import TARGET_SPEED_MPS
+from .fast_student_policy import (
+    CHECKPOINT as FAST_STUDENT_CHECKPOINT,
+    FAST_STUDENT_CONTROLLER,
+    Driver as FastStudentDriver,
+)
 from .gpu_policy import CHECKPOINT as GRAND_PRIX_CHECKPOINT, Driver as GrandPrixDriver
 from .model import make_policy
 from .opponent_guard import OpponentGuard
@@ -40,6 +45,12 @@ class Driver:
         if weights_dir is None:
             raise ValueError("Supply a directory containing a starter checkpoint")
         self._opponent_guard = OpponentGuard()
+        fast_student_weights = weights_dir / FAST_STUDENT_CHECKPOINT
+        if fast_student_weights.is_file():
+            self.policy = FastStudentDriver(FAST_STUDENT_CONTROLLER)
+            self.policy.load(weights_dir)
+            self._warmup_vision()
+            return
         vision_resnet_weights = weights_dir / VISION_RESNET_CHECKPOINT
         if vision_resnet_weights.is_file():
             self.policy = VisionResNetDriver(self._vision_controller)
@@ -53,7 +64,7 @@ class Driver:
         checkpoints = (grand_prix_weights, rookie_weights, track_weights, toy_weights)
         count = sum(path.is_file() for path in checkpoints)
         if not count:
-            names = ", ".join(path.name for path in (vision_resnet_weights, *checkpoints))
+            names = ", ".join(path.name for path in (fast_student_weights, vision_resnet_weights, *checkpoints))
             raise FileNotFoundError(f"No starter checkpoint in {weights_dir}; expected one of: {names}")
         if count > 1:
             raise ValueError("Supply only one starter checkpoint")
@@ -97,7 +108,7 @@ class Driver:
         return action
 
     def _drive(self, observation: Observation) -> Action:
-        if isinstance(self.policy, (GrandPrixDriver, VisionResNetDriver, RookieDriver)):
+        if isinstance(self.policy, (FastStudentDriver, GrandPrixDriver, VisionResNetDriver, RookieDriver)):
             return self.policy.drive(observation)
         if isinstance(self.policy, TrackPolicy):
             steer, speed = self.policy.act(observation.frame)

@@ -8,6 +8,7 @@ from simulation.grand_prix.policy import Action, Observation
 from .config import TARGET_SPEED_MPS
 from .gpu_policy import CHECKPOINT as GRAND_PRIX_CHECKPOINT, Driver as GrandPrixDriver
 from .model import make_policy
+from .opponent_guard import OpponentGuard
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT_NAME, Driver as RookieDriver
 from .sim_adapter import Observation as ToyObservation, PracticeSim
 from .track_model import TrackPolicy, load_track_policy
@@ -24,6 +25,7 @@ class Driver:
     def __init__(self, vision_controller: ControllerConfig = TUNED_CONTROLLER) -> None:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)
         self._vision_controller = vision_controller
+        self._opponent_guard = OpponentGuard()
         self.policy = None
 
     def choose_starting_tyre(self, race_info: dict) -> str:
@@ -35,6 +37,7 @@ class Driver:
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
             raise ValueError("Supply a directory containing a starter checkpoint")
+        self._opponent_guard = OpponentGuard()
         vision_resnet_weights = weights_dir / VISION_RESNET_CHECKPOINT
         if vision_resnet_weights.is_file():
             self.policy = VisionResNetDriver(self._vision_controller)
@@ -65,7 +68,7 @@ class Driver:
         self._recent_track_speeds.clear()
 
     def drive(self, observation: Observation) -> Action:
-        action = self._drive(observation)
+        action = self._opponent_guard.apply(observation, self._drive(observation))
         if action.pit_request:
             return action
         try:

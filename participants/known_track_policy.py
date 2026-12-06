@@ -29,10 +29,10 @@ class Driver(WorkerDriver):
         return action
 
     def _drive(self, observation: Observation) -> Action:
+        self.follower.observe(observation.frame, observation.speed_mps, self.last_steer)
         situation = observation.situation
         if situation is not None and getattr(situation, "pit_status", "none") not in ("none", None, ""):
             self.follower.locked = None
-        self.follower.observe(observation.frame, observation.speed_mps, self.last_steer)
         if self.follower.locked is not None:
             self.used_line = True
             return self.follower.action(observation.speed_mps)

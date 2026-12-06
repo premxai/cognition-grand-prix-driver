@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -12,6 +12,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from simulation.grand_prix.policy import Action, Observation
 
+from .cv_planner import RoadPreview
 from .vision_resnet_policy import (
     MEAN,
     SPEED_SCALE,
@@ -43,6 +44,57 @@ FAST_STUDENT_CONTROLLER = ControllerConfig(
     lateral_mps2=TUNED_CONTROLLER.lateral_mps2,
     side_ray_weight=TUNED_CONTROLLER.side_ray_weight,
 )
+
+_QUALIFYING_SPEED_MULTIPLIER = 1.09
+_FULL_BOOST_STEER_RAD = 0.085
+_ZERO_BOOST_STEER_RAD = 0.17
+_BOOST_RISE_PER_TICK_MPS = 5.0 / 20.0
+_PREVIEW_PERIOD_TICKS = 4
+_PREVIEW_CONFIDENCE = 0.35
+_LOW_CONFIDENCE_BOOST_CAP_MPS = 6.9
+
+
+def _smoothstep(value: float) -> float:
+    value = min(1.0, max(0.0, value))
+    return value * value * (3.0 - 2.0 * value)
+
+
+class _QualifyingSpeed:
+    def __init__(self) -> None:
+        self.previous_key: tuple[str, int] | None = None
+        self.previous_boost = 0.0
+        self.preview_tick = -_PREVIEW_PERIOD_TICKS
+        self.ceiling = SPEED_SCALE
+
+    def apply(self, observation: Observation, action: Action, speed_cap: float) -> Action:
+        phase, tick = observation.phase, observation.tick
+        if self.previous_key != (phase, tick - 1):
+            self.previous_boost = 0.0
+            self.preview_tick = tick - _PREVIEW_PERIOD_TICKS
+        self.previous_key = (phase, tick)
+
+        speed = action.target_speed_mps
+        speed_cap = min(speed_cap, SPEED_SCALE)
+        steer_weight = _smoothstep((_ZERO_BOOST_STEER_RAD - abs(action.steering_rad))
+                                   / (_ZERO_BOOST_STEER_RAD - _FULL_BOOST_STEER_RAD))
+        boost = (_QUALIFYING_SPEED_MULTIPLIER - 1.0) * speed * _smoothstep(speed) * steer_weight
+        boost = min(boost, speed_cap - speed)
+        if boost <= 0.0:
+            self.previous_boost = 0.0
+            return action
+
+        if tick - self.preview_tick >= _PREVIEW_PERIOD_TICKS:
+            self.preview_tick = tick
+            road = RoadPreview(observation.frame)
+            if road.confidence < _PREVIEW_CONFIDENCE:
+                self.ceiling = max(speed, _LOW_CONFIDENCE_BOOST_CAP_MPS)
+            else:
+                self.ceiling = road.curvature_ceiling(observation.speed_mps, a_lat=12.0, decel=5.0,
+                                                      conf_thresh=_PREVIEW_CONFIDENCE, pd_gain=0.1,
+                                                      speed_cap=speed_cap)
+        boost = min(boost, max(0.0, self.ceiling - speed), self.previous_boost + _BOOST_RISE_PER_TICK_MPS)
+        self.previous_boost = boost
+        return replace(action, target_speed_mps=speed + boost) if boost > 0.0 else action
 
 
 @dataclass(frozen=True)
@@ -244,6 +296,7 @@ class Driver:
         self.inference: _StudentInference | None = None
         self._default_controller = controller
         self.controller = Controller(controller)
+        self._qualifying_speed = _QualifyingSpeed()
 
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
@@ -255,6 +308,7 @@ class Driver:
         _limit_blas_threads()
         self.inference = _StudentInference(self.arch)
         self.controller = Controller(saved_ctrl if saved_ctrl is not None else self._default_controller)
+        self._qualifying_speed = _QualifyingSpeed()
 
     def drive(self, observation: Observation) -> Action:
         if self.weights is None or self.inference is None:
@@ -262,4 +316,7 @@ class Driver:
         raw = self.inference.predict(observation.frame, observation.speed_mps, self.weights)
         steering = float(raw[0]) * STEER_SCALE
         speed = float(raw[1]) * SPEED_SCALE
-        return self.controller.action(observation, steering, speed, self.speed_cap)
+        action = self.controller.action(observation, steering, speed, self.speed_cap)
+        if observation.phase != "race":
+            return self._qualifying_speed.apply(observation, action, self.speed_cap)
+        return action

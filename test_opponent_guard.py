@@ -49,6 +49,12 @@ class OpponentGuardTest(unittest.TestCase):
         self.assertGreater(action.target_speed_mps, 0)
         self.assertLessEqual(action.target_speed_mps, 0.6)
 
+    def test_brakes_for_a_stopped_car_rotated_across_the_lane(self):
+        crossing = OpponentReading(valid=True, range_m=0.81, longitudinal_m=0.8, lateral_m=-0.1,
+                                   track_gap_m=0.8, track_closing_speed_mps=4.0,
+                                   relative_heading_rad=math.pi / 2, length_m=0.58, width_m=0.31)
+        self.assertEqual(self.drive(crossing).target_speed_mps, 0)
+
     def test_pass_requires_visible_clear_road_and_only_speeds_up_with_lateral_clearance(self):
         self.frame = np.full((120, 160, 3), 75, dtype=np.uint8)
         leader = OpponentReading(valid=True, range_m=1.6, longitudinal_m=1.6, track_gap_m=1.6,

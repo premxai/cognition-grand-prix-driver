@@ -24,6 +24,8 @@ from .vision_resnet_policy import (
 
 
 class Driver:
+    use_geometry_head = False
+
     def __init__(self, vision_controller: ControllerConfig = TUNED_CONTROLLER) -> None:
         self._recent_track_speeds: deque[float] = deque(maxlen=6)
         self._vision_controller = vision_controller
@@ -42,7 +44,7 @@ class Driver:
         self._opponent_guard = OpponentGuard()
         vision_resnet_weights = weights_dir / VISION_RESNET_CHECKPOINT
         if vision_resnet_weights.is_file():
-            self.policy = VisionResNetDriver(self._vision_controller)
+            self.policy = VisionResNetDriver(self._vision_controller, use_geometry_head=self.use_geometry_head)
             self.policy.load(weights_dir)
             self._warmup_vision()
             return

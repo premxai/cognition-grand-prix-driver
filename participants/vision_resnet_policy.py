@@ -12,6 +12,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from simulation.grand_prix.policy import Action, Observation
 
 from .cv_planner import _centerline
+from .road_geometry import GeometryHead, pursuit_steering, preview_speed
 
 HEIGHT, WIDTH = 64, 96
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -96,7 +97,8 @@ class Controller:
         self.previous: Action | None = None
         self.previous_key: tuple[str, int] | None = None
 
-    def action(self, observation: Observation, steering: float, speed: float, speed_cap: float) -> Action:
+    def action(self, observation: Observation, steering: float, speed: float, speed_cap: float,
+               *, braking_limit: float | None = None) -> Action:
         cfg = self.config
         speed_fraction = min(1.0, max(0.0, observation.speed_mps / SPEED_SCALE))
         gain = cfg.low_speed_gain + speed_fraction * (cfg.high_speed_gain - cfg.low_speed_gain)
@@ -106,6 +108,8 @@ class Controller:
             preview = _preview_speed(observation.frame, observation.speed_mps, speed_cap, cfg)
             if preview is not None:
                 speed += cfg.preview_weight * (preview - speed)
+        if braking_limit is not None:
+            speed = min(speed, braking_limit)
         if observation.car_state is not None:
             speed *= 1.0 - cfg.strike_derate * min(2, observation.car_state.track_limit_strikes)
         speed = min(speed_cap, max(0.5, speed))
@@ -225,7 +229,7 @@ class _Inference:
         self.hidden2 = np.empty(HIDDEN2, dtype=np.float32)
         self.action = np.empty(2, dtype=np.float32)
 
-    def predict(self, frame: np.ndarray, speed_mps: float, weights: dict[str, np.ndarray]) -> np.ndarray:
+    def extract_features(self, frame: np.ndarray, speed_mps: float, weights: dict[str, np.ndarray]) -> np.ndarray:
         offsets = _resize_offsets(*frame.shape[:2])
         np.take(frame.reshape(-1, 3), offsets, axis=0, out=self.rgb, mode="clip")
         np.divide(self.resized, np.float32(255), out=self.image)
@@ -245,6 +249,10 @@ class _Inference:
         s_norm = float(speed_mps) / SPEED_SCALE
         self.features[-2] = s_norm
         self.features[-1] = s_norm * s_norm
+        return self.features
+
+    def predict(self, frame: np.ndarray, speed_mps: float, weights: dict[str, np.ndarray]) -> np.ndarray:
+        self.extract_features(frame, speed_mps, weights)
         _affine(self.features, weights, "head.0", self.hidden1)
         _affine(_relu(self.hidden1), weights, "head.2", self.hidden2)
         _affine(_relu(self.hidden2), weights, "head.4", self.action)
@@ -268,8 +276,9 @@ def _limit_blas_threads() -> None:
 
 
 class Driver:
-    def __init__(self, controller: ControllerConfig = ControllerConfig()) -> None:
+    def __init__(self, controller: ControllerConfig = ControllerConfig(), *, use_geometry_head: bool = False) -> None:
         self.controller_config = controller
+        self.use_geometry_head = use_geometry_head
 
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
@@ -287,18 +296,28 @@ class Driver:
             if not 0 < self.speed_cap <= SPEED_SCALE:
                 raise ValueError(f"{CHECKPOINT}: invalid speed_cap")
         self.weights = weights
+        self.geometry_head = GeometryHead.load(weights_dir, FEATURES - 2) if self.use_geometry_head else None
         self.controller = Controller(self.controller_config)
         _limit_blas_threads()
         self.inference = _Inference()
         frame = np.zeros((240, 320, 3), dtype=np.uint8)
         for _ in range(3):
             self.inference.predict(frame, 0.0, self.weights)
+            if self.geometry_head is not None:
+                self.geometry_head(self.inference.features[:-2])
 
     def drive(self, observation: Observation) -> Action:
         steer, speed = self.inference.predict(observation.frame, observation.speed_mps, self.weights)
+        steering = float(np.clip(steer, -1.0, 1.0)) * STEER_SCALE
+        target_speed = float(np.clip(speed * SPEED_SCALE, 0.5, self.speed_cap))
+        speed_limit = None
+        if self.use_geometry_head:
+            offset, heading, *curvature, free_distance = self.geometry_head(self.inference.features[:-2])
+            steering = pursuit_steering(offset, heading, curvature, observation.speed_mps)
+            cfg = self.controller_config
+            speed_limit = preview_speed(curvature, free_distance, observation.speed_mps,
+                                        cfg.brake_mps2, cfg.lateral_mps2)
+            target_speed = min(target_speed, speed_limit / cfg.speed_scale)
         return self.controller.action(
-            observation,
-            float(np.clip(steer, -1.0, 1.0)) * STEER_SCALE,
-            float(np.clip(speed * SPEED_SCALE, 0.5, self.speed_cap)),
-            self.speed_cap,
+            observation, steering, target_speed, self.speed_cap, braking_limit=speed_limit,
         )

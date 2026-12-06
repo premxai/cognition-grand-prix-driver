@@ -1,4 +1,4 @@
-"""Default official entry point for the lightweight contestant starter."""
+"""Official entry point for the road geometry experiment."""
 
 import os
 
@@ -7,5 +7,9 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 
 from participants.worker_policy import Driver
 
-Drive = Driver
+
+class Drive(Driver):
+    use_geometry_head = True
+
+
 drive = Drive()
